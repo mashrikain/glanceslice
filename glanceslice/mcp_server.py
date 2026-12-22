@@ -1,8 +1,12 @@
-"""Zero-dependency MCP stdio JSON-RPC 2.0 server for GlanceSlice.
+"""Zero-dependency MCP stdio JSON-RPC 2.0 server for GlanceSlice v2.
 
-Compatible with Claude Code, OpenAI Codex CLI, Cursor, and Antigravity.
-Returns native MCP ImageContent (base64 PNG master flowchart + adaptive sheets)
-alongside compact TextContent (control plane, verbatim spans, short-ID index).
+Exposes 6 tools:
+- glanceslice_compact
+- glanceslice_expand
+- glanceslice_search
+- glanceslice_recompact_brief
+- glanceslice_apply_recompact
+- glanceslice_status
 """
 
 from __future__ import annotations
@@ -42,29 +46,25 @@ class GlanceSliceMCPServer:
             {
                 "name": "glanceslice_compact",
                 "description": (
-                    "Compact a coding session into a 3-plane GlanceSlice packet: "
-                    "(A) Control plane + verbatim citations, (B) High-res Blueprint Architecture Flowchart Map "
-                    "+ adaptive visual sheets (returned as native images), and (C) Content-addressed lossless "
-                    "anchor store. Pass parent_snapshot_id for 2nd/3rd/Nth compactions without image-of-image blur."
+                    "Compact a coding session into a 3-plane GlanceSlice v2 packet: "
+                    "(A) Control plane + verbatim citations + compact grouped index, "
+                    "(B) Blueprint Architecture Flowchart Map + break-even gated detail/skeleton sheets (native PNG images), "
+                    "(C) Content-addressed lossless anchor store. Pass parent_snapshot_id for Compaction #2+ without image blur."
                 ),
                 "inputSchema": compaction_input_json_schema(),
             },
             {
                 "name": "glanceslice_expand",
                 "description": (
-                    "Expand any short anchor ID (e.g. S04, F02, H01), symbol name, or path:start-end citation "
-                    "from a GlanceSlice snapshot into exact verbatim lossless source text. Checks live disk "
-                    "SHA-256 hashes and warns immediately if the file changed since compaction."
+                    "Expand any short anchor ID (S04, F02, H01), symbol name, or path:start-end citation "
+                    "into exact verbatim lossless source text. Checks live disk SHA-256 hashes and relocates shifted AST symbols."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "required": ["snapshot_id", "query"],
                     "properties": {
                         "snapshot_id": {"type": "string"},
-                        "query": {
-                            "type": "string",
-                            "description": "Short ID (S04, F01, H01), qualified symbol name, or path:start-end.",
-                        },
+                        "query": {"type": "string"},
                         "start_line": {"type": "integer", "minimum": 1},
                         "end_line": {"type": "integer", "minimum": 1},
                         "check_live_disk": {"type": "boolean", "default": True},
@@ -72,16 +72,54 @@ class GlanceSliceMCPServer:
                 },
             },
             {
+                "name": "glanceslice_search",
+                "description": (
+                    "Search all Plane C symbols, files, signatures, and history blocks in a snapshot "
+                    "(including symbols omitted from the compact grouped index) and return exact short IDs."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["snapshot_id", "query"],
+                    "properties": {
+                        "snapshot_id": {"type": "string"},
+                        "query": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["symbol", "file", "history"]},
+                        "path_filter": {"type": "string"},
+                        "limit": {"type": "integer", "default": 15},
+                    },
+                },
+            },
+            {
                 "name": "glanceslice_recompact_brief",
                 "description": (
-                    "Prepare a single-LLM-call recompaction brief for Compaction #2+. Detects which files "
-                    "changed on disk since parent_snapshot_id and provides the exact citation instructions."
+                    "Prepare a single-LLM-call recompaction brief for Compaction #2+. Detects modified files "
+                    "on disk since parent_snapshot_id and returns [[CITE:path:start-end|reason]] instructions."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "required": ["parent_snapshot_id"],
+                    "properties": {"parent_snapshot_id": {"type": "string"}},
+                },
+            },
+            {
+                "name": "glanceslice_apply_recompact",
+                "description": (
+                    "Apply a single-LLM-call recompaction containing inline [[CITE:path:start-end|reason]] markers. "
+                    "Deterministically verifies cited lines against disk, preserves lineage from Plane C, "
+                    "and renders fresh Generation-1 images with zero image-of-image degradation."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["parent_snapshot_id", "objective", "llm_summary_with_citations"],
                     "properties": {
                         "parent_snapshot_id": {"type": "string"},
+                        "objective": {"type": "string"},
+                        "llm_summary_with_citations": {"type": "string"},
+                        "decisions": {"type": "array", "items": {"type": "string"}},
+                        "open_blockers": {"type": "array", "items": {"type": "string"}},
+                        "next_actions": {"type": "array", "items": {"type": "string"}},
+                        "file_directives": {"type": "array", "items": {"type": "object"}},
+                        "provider_profile": {"type": "string", "default": "auto"},
                     },
                 },
             },
@@ -96,7 +134,7 @@ class GlanceSliceMCPServer:
         return [
             {
                 "name": "glanceslice_compact_now",
-                "description": "Guide the coding agent to invoke glanceslice_compact with high-signal priority tiers and verbatim line citations.",
+                "description": "Guide the coding agent to invoke glanceslice_compact with priority tiers and line citations.",
                 "arguments": [
                     {"name": "workspace_root", "description": "Path to workspace", "required": True},
                     {"name": "parent_snapshot_id", "description": "Optional prior snapshot ID for Compaction #2+", "required": False},
@@ -104,55 +142,69 @@ class GlanceSliceMCPServer:
             }
         ]
 
+    def _format_compact_response(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        acct = manifest["token_accounting"]
+        summary_lines = [
+            f"# GlanceSlice v2 Snapshot `{manifest['snapshot_id']}` (Generation {manifest['generation']})",
+            f"- Raw tokens: {acct['raw_total_tokens']} -> Compacted: {acct['compacted_total_tokens']} "
+            f"({acct['compression_ratio']}x compression, {acct['savings_percent']}% saved)",
+            f"- Provider vision costs: {json.dumps(acct['image_tokens_by_provider'])}",
+            f"- Master Map: {manifest['master_map']['path']}",
+            "",
+            "## Plane A — Control Plane",
+            json.dumps(manifest["control_plane"], indent=2, ensure_ascii=False),
+            "",
+            "## Plane C — Active Verbatim Spans",
+        ]
+        for vb in manifest["verbatim_blocks"]:
+            summary_lines.append(f"### {vb['source']} ({vb['reason']})")
+            summary_lines.append("```")
+            summary_lines.append(vb["content"].rstrip())
+            summary_lines.append("```")
+        summary_lines.extend(
+            [
+                "",
+                "## Routing Index (`glanceslice_expand(snapshot_id, id)` / `glanceslice_search(snapshot_id, query)`)",
+                manifest["compact_index"],
+            ]
+        )
+
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": "\n".join(summary_lines)},
+            {
+                "type": "image",
+                "data": _encode_png_b64(manifest["master_map"]["path"]),
+                "mimeType": "image/png",
+            },
+        ]
+        for sheet in manifest["sheets"]:
+            content.append(
+                {
+                    "type": "image",
+                    "data": _encode_png_b64(sheet["path"]),
+                    "mimeType": "image/png",
+                }
+            )
+        return {"content": content, "isError": False}
+
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "glanceslice_compact":
             req = CompactionRequest.from_dict(arguments)
             manifest = self.compactor.compact(req)
+            return self._format_compact_response(manifest)
 
-            # Build compact text payload (Plane A + active verbatim spans + short-ID routing index)
-            acct = manifest["token_accounting"]
-            summary_lines = [
-                f"# GlanceSlice Snapshot `{manifest['snapshot_id']}` (Generation {manifest['generation']})",
-                f"- Raw tokens: {acct['raw_total_tokens']} -> Compacted: {acct['compacted_total_tokens']} "
-                f"({acct['compression_ratio']}x compression, {acct['savings_percent']}% saved)",
-                f"- Provider vision costs: {json.dumps(acct['image_tokens_by_provider'])}",
-                f"- Master Map: {manifest['master_map']['path']}",
-                "",
-                "## Plane A — Control Plane",
-                json.dumps(manifest["control_plane"], indent=2, ensure_ascii=False),
-                "",
-                "## Plane C — Active Verbatim Spans",
-            ]
-            for vb in manifest["verbatim_blocks"]:
-                summary_lines.append(f"### {vb['source']} ({vb['reason']})")
-                summary_lines.append("```")
-                summary_lines.append(vb["content"].rstrip())
-                summary_lines.append("```")
-            summary_lines.extend(
-                [
-                    "",
-                    "## Routing Index (Call `glanceslice_expand(snapshot_id, query)` for verbatim source)",
-                    manifest["compact_index"],
-                ]
+        if name == "glanceslice_apply_recompact":
+            manifest = self.compactor.apply_single_call_recompact(
+                parent_snapshot_id=str(arguments["parent_snapshot_id"]),
+                objective=str(arguments["objective"]),
+                llm_summary_with_citations=str(arguments["llm_summary_with_citations"]),
+                decisions=arguments.get("decisions"),
+                open_blockers=arguments.get("open_blockers"),
+                next_actions=arguments.get("next_actions"),
+                file_directives=arguments.get("file_directives"),
+                provider_profile=str(arguments.get("provider_profile", "auto")),
             )
-
-            content: list[dict[str, Any]] = [
-                {"type": "text", "text": "\n".join(summary_lines)},
-                {
-                    "type": "image",
-                    "data": _encode_png_b64(manifest["master_map"]["path"]),
-                    "mimeType": "image/png",
-                },
-            ]
-            for sheet in manifest["sheets"]:
-                content.append(
-                    {
-                        "type": "image",
-                        "data": _encode_png_b64(sheet["path"]),
-                        "mimeType": "image/png",
-                    }
-                )
-            return {"content": content, "isError": False}
+            return self._format_compact_response(manifest)
 
         if name == "glanceslice_expand":
             res = self.compactor.store.expand(
@@ -165,6 +217,19 @@ class GlanceSliceMCPServer:
             return {
                 "content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}],
                 "isError": res.get("status") == "error",
+            }
+
+        if name == "glanceslice_search":
+            res = self.compactor.store.search(
+                snapshot_id=str(arguments["snapshot_id"]),
+                query=str(arguments["query"]),
+                kind=arguments.get("kind"),
+                path_filter=arguments.get("path_filter"),
+                limit=int(arguments.get("limit", 15)),
+            )
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}],
+                "isError": False,
             }
 
         if name == "glanceslice_recompact_brief":
@@ -191,7 +256,6 @@ class GlanceSliceMCPServer:
         req_id = msg.get("id")
         params = msg.get("params") or {}
 
-        # Notifications have no id and require no reply
         if req_id is None:
             return None
 
@@ -201,15 +265,8 @@ class GlanceSliceMCPServer:
                     req_id,
                     {
                         "protocolVersion": PROTOCOL_VERSION,
-                        "capabilities": {
-                            "tools": {},
-                            "prompts": {},
-                            "resources": {},
-                        },
-                        "serverInfo": {
-                            "name": "glanceslice",
-                            "version": __version__,
-                        },
+                        "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+                        "serverInfo": {"name": "glanceslice", "version": __version__},
                     },
                 )
             if method == "ping":
@@ -225,11 +282,15 @@ class GlanceSliceMCPServer:
                 args = params.get("arguments") or {}
                 ws = args.get("workspace_root", ".")
                 parent = args.get("parent_snapshot_id")
-                parent_line = f"Pass parent_snapshot_id='{parent}' to preserve lineage without image-of-image blur." if parent else "This is Compaction #1."
+                parent_line = (
+                    f"Pass parent_snapshot_id='{parent}' or use glanceslice_apply_recompact with [[CITE:path:start-end|reason]]."
+                    if parent
+                    else "This is Compaction #1."
+                )
                 return _ok(
                     req_id,
                     {
-                        "description": "GlanceSlice guided compaction prompt",
+                        "description": "GlanceSlice v2 guided compaction prompt",
                         "messages": [
                             {
                                 "role": "user",
@@ -237,9 +298,8 @@ class GlanceSliceMCPServer:
                                     "type": "text",
                                     "text": (
                                         f"Call `glanceslice_compact` for workspace_root='{ws}'. "
-                                        "Classify files into VERBATIM (exact code you are editing), CRISP (important dependencies), "
-                                        "GLANCE (background context), or DROP. Provide explicit_citations [{path, start_line, end_line}] "
-                                        f"for exact spans to pin verbatim. {parent_line}"
+                                        "Classify files into VERBATIM, CRISP, GLANCE, or DROP and provide explicit_citations "
+                                        f"for exact spans to keep verbatim. {parent_line}"
                                     ),
                                 },
                             }
@@ -278,7 +338,6 @@ class GlanceSliceMCPServer:
             return _err(req_id, -32000, f"{type(exc).__name__}: {exc}")
 
     def serve_stdio(self) -> None:
-        """Run newline-delimited JSON-RPC 2.0 loop over stdin/stdout."""
         for raw_line in sys.stdin:
             line = raw_line.strip()
             if not line:

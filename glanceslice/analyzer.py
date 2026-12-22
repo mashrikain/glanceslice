@@ -595,3 +595,68 @@ def _build_dependency_edges(modules: dict[str, ModuleInfo]) -> list[GraphEdge]:
                             edges.append(GraphEdge(source=rel, target=target, kind="call", label=call_name, weight=0.85))
 
     return edges
+
+
+def symbol_salience(sym: SymbolInfo) -> tuple[int, int, int, int]:
+    """Rank symbols by architectural importance: public classes/functions over private constants."""
+    is_public = 0 if sym.short_name.startswith("_") else 1
+    kind_rank = {
+        "class": 5,
+        "function": 4,
+        "method": 3,
+        "constant": 2,
+        "section": 1,
+    }.get(sym.kind, 0)
+    span_lines = max(1, sym.line_end - sym.line_start + 1)
+    # Dunder methods like __init__ rank below public domain methods
+    if sym.short_name.startswith("__") and sym.short_name.endswith("__"):
+        is_public = 0
+        kind_rank = 1
+    return (is_public, kind_rank, min(sym.complexity, 30), min(span_lines, 500))
+
+
+def rank_module_symbols(symbols: list[SymbolInfo]) -> list[SymbolInfo]:
+    """Return symbols sorted by architectural salience descending."""
+    return sorted(symbols, key=lambda s: (symbol_salience(s), -s.line_start), reverse=True)
+
+
+def extract_skeleton_lines(mod: ModuleInfo, max_lines: int = 240) -> list[tuple[int, str]]:
+    """Extract a high-signal structural skeleton with exact original line numbers.
+
+    Preserves imports, class/function/method signatures, first-line docstrings,
+    high-entropy public constants, and raise/return guard lines so oversized
+    GLANCE modules fit crisply on visual sheets without mid-identifier wrapping.
+    """
+    raw_lines = mod.raw_text.splitlines()
+    if len(raw_lines) <= max_lines:
+        return [(i + 1, ln) for i, ln in enumerate(raw_lines)]
+
+    keep: set[int] = set()
+    # Keep header comments / imports (first 25 lines)
+    for i in range(1, min(len(raw_lines), 25) + 1):
+        txt = raw_lines[i - 1].strip()
+        if txt.startswith(("import ", "from ", "\"\"\"", "'''", "#")) or i <= 6:
+            keep.add(i)
+
+    # Keep all top-salience symbol headers + docstrings + key raise/return lines
+    for sym in rank_module_symbols(mod.symbols):
+        if len(keep) >= max_lines - 10:
+            break
+        keep.add(sym.line_start)
+        # Keep multi-line signature continuation + docstring line
+        for ln in range(sym.line_start + 1, min(sym.line_end, sym.line_start + 4) + 1):
+            t = raw_lines[ln - 1].strip()
+            if t and (t.startswith(('"""', "'''", ") ->", "):", "@")) or t.endswith((":", ","))):
+                keep.add(ln)
+        # Keep high-entropy raise / error lines inside public functions/methods
+        if not sym.short_name.startswith("_") and sym.kind in {"function", "method"}:
+            for ln in range(sym.line_start, sym.line_end + 1):
+                t = raw_lines[ln - 1].strip()
+                if t.startswith(("raise ", "return ")):
+                    keep.add(ln)
+                    if len(keep) >= max_lines:
+                        break
+
+    ordered = sorted(ln for ln in keep if 1 <= ln <= len(raw_lines))[:max_lines]
+    return [(ln, raw_lines[ln - 1]) for ln in ordered]
+

@@ -1,38 +1,48 @@
-"""Command-line interface for GlanceSlice."""
+"""Command-line interface for GlanceSlice v2."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 from .compactor import GlanceSliceCompactor
 from .hooks import format_precompact_stdout, format_restore_stdout, generate_install_configs
 from .mcp_server import GlanceSliceMCPServer, _default_store_root
 from .schema import CompactionRequest
+from .studio import serve_studio
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="glanceslice", description="GlanceSlice 3-plane visual context compactor")
+    parser = argparse.ArgumentParser(prog="glanceslice", description="GlanceSlice v2 3-plane visual context compactor")
     parser.add_argument("--store", default=str(_default_store_root()), help="Snapshot & lossless blob store directory")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_compact = sub.add_parser("compact", help="Compact a workspace using a JSON request file or CLI flags")
     p_compact.add_argument("--request-json", help="Path to CompactionRequest JSON file")
     p_compact.add_argument("--workspace", help="Workspace root directory")
-    p_compact.add_argument("--objective", default="Understand and edit codebase", help="Current agent objective")
-    p_compact.add_argument("--provider", default="auto", help="claude|claude_high|openai|openai_patch|gemini|auto")
-    p_compact.add_argument("--parent", default=None, help="Parent snapshot ID for Compaction #2+")
-    p_compact.add_argument("--include-all", action="store_true", help="Include all discovered workspace files")
+    p_compact.add_argument("--objective", default="Understand and edit codebase")
+    p_compact.add_argument("--provider", default="auto")
+    p_compact.add_argument("--parent", default=None)
+    p_compact.add_argument("--include-all", action="store_true")
 
     p_expand = sub.add_parser("expand", help="Expand a short anchor ID, symbol, or path:start-end verbatim")
     p_expand.add_argument("snapshot_id")
     p_expand.add_argument("query")
     p_expand.add_argument("--no-live-check", action="store_true")
 
+    p_search = sub.add_parser("search", help="Search all Plane C symbols, files, and history in a snapshot")
+    p_search.add_argument("snapshot_id")
+    p_search.add_argument("query")
+    p_search.add_argument("--kind", default=None)
+    p_search.add_argument("--path-filter", default=None)
+    p_search.add_argument("--limit", type=int, default=15)
+
     p_brief = sub.add_parser("recompact-brief", help="Show single-call recompaction brief for Compaction #2+")
     p_brief.add_argument("parent_snapshot_id")
+
+    p_studio = sub.add_parser("studio", help="Launch interactive GlanceSlice Studio blueprint viewer")
+    p_studio.add_argument("--port", type=int, default=8765)
 
     sub.add_parser("status", help="List saved snapshots")
     sub.add_parser("mcp", help="Run MCP stdio JSON-RPC 2.0 server")
@@ -48,6 +58,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "mcp":
         GlanceSliceMCPServer(store_root).serve_stdio()
+        return 0
+
+    if args.cmd == "studio":
+        serve_studio(store_root, port=args.port)
         return 0
 
     if args.cmd == "install-config":
@@ -100,6 +114,17 @@ def main(argv: list[str] | None = None) -> int:
             snapshot_id=args.snapshot_id,
             query=args.query,
             check_live_disk=not args.no_live_check,
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "search":
+        res = compactor.store.search(
+            snapshot_id=args.snapshot_id,
+            query=args.query,
+            kind=args.kind,
+            path_filter=args.path_filter,
+            limit=args.limit,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "glanceslice"
-version = "0.1.0"
+version = "0.2.0"
 description = "Three-plane visual + lossless context compaction MCP server (MAP -> INDEX -> SOURCE)"
 requires-python = ">=3.10"
 dependencies = [

@@ -11,11 +11,32 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 from .analyzer import sha256_text, slice_lines_with_bytes
-from .schema import AnchorRecord
+from .schema import AnchorRecord, CitationSpec
+
+_INLINE_CITE_RE = re.compile(
+    r"\[\[CITE:([^\[\]:]+):(\d+)-(\d+)(?:\|([^\[\]]*))?\]\]"
+)
+
+
+def parse_inline_citations(text: str) -> list[CitationSpec]:
+    """Extract explicit [[CITE:path:start-end|reason]] markers from single-call LLM compaction text."""
+    out: list[CitationSpec] = []
+    seen: set[tuple[str, int, int]] = set()
+    for m in _INLINE_CITE_RE.finditer(text or ""):
+        path = m.group(1).strip()
+        s = max(1, int(m.group(2)))
+        e = max(s, int(m.group(3)))
+        reason = (m.group(4) or "Inline single-call citation").strip()
+        key = (path, s, e)
+        if key not in seen:
+            seen.add(key)
+            out.append(CitationSpec(path=path, start_line=s, end_line=e, reason=reason))
+    return out
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -83,6 +104,102 @@ class AnchorStore:
                 except Exception:
                     continue
         return out
+
+    def search(
+        self,
+        snapshot_id: str,
+        query: str,
+        kind: str | None = None,
+        path_filter: str | None = None,
+        limit: int = 15,
+    ) -> dict[str, Any]:
+        """Fast deterministic search across all Plane C anchors (symbols, files, history)."""
+        manifest = self.load_snapshot(snapshot_id)
+        anchors = [AnchorRecord(**a) for a in manifest.get("anchors", [])]
+        terms = [t.lower() for t in re.findall(r"[A-Za-z0-9_./:-]+", query) if len(t) >= 2]
+        if not terms:
+            terms = [query.strip().lower()]
+
+        scored: list[tuple[int, AnchorRecord]] = []
+        for a in anchors:
+            if kind and a.kind != kind:
+                continue
+            if path_filter and path_filter.lower() not in a.path.lower():
+                continue
+            hay_name = a.qualified_name.lower()
+            hay_sig = a.signature.lower()
+            hay_path = a.path.lower()
+            score = 0
+            for t in terms:
+                if t == hay_name or hay_name.endswith("." + t):
+                    score += 10
+                elif t in hay_name:
+                    score += 6
+                if t in hay_sig:
+                    score += 3
+                if t in hay_path:
+                    score += 2
+            if score > 0:
+                scored.append((score, a))
+
+        scored.sort(key=lambda pair: (-pair[0], pair[1].path, pair[1].line_start))
+        hits = [
+            {
+                "short_id": a.short_id,
+                "kind": a.kind,
+                "path": a.path,
+                "qualified_name": a.qualified_name,
+                "lines": f"{a.line_start}-{a.line_end}",
+                "signature": a.signature,
+                "priority": a.priority,
+                "text_tokens": a.text_tokens,
+                "score": sc,
+            }
+            for sc, a in scored[: max(1, limit)]
+        ]
+
+        # Content grep fallback across lossless Plane C blobs (e.g. searching "req_0100" inside H01 logs!)
+        content_hits: list[dict[str, Any]] = []
+        if len(hits) < 3 and len(query.strip()) >= 3:
+            needle = query.strip().lower()
+            seen_blobs: set[str] = set()
+            for a in anchors:
+                if a.kind not in {"file", "history"}:
+                    continue
+                if kind and a.kind != kind:
+                    continue
+                if path_filter and path_filter.lower() not in a.path.lower():
+                    continue
+                if a.file_sha256 in seen_blobs:
+                    continue
+                seen_blobs.add(a.file_sha256)
+                blob = self.get_blob(a.file_sha256)
+                if not blob:
+                    continue
+                for ln_no, ln_txt in enumerate(blob.splitlines(), start=1):
+                    if needle in ln_txt.lower():
+                        content_hits.append(
+                            {
+                                "short_id": f"{a.short_id}:{max(1, ln_no - 2)}-{ln_no + 2}",
+                                "parent_id": a.short_id,
+                                "kind": f"{a.kind}_line_match",
+                                "path": a.path,
+                                "line": ln_no,
+                                "preview": ln_txt.strip()[:140],
+                            }
+                        )
+                        if len(content_hits) >= limit:
+                            break
+                if len(content_hits) >= limit:
+                    break
+
+        return {
+            "snapshot_id": snapshot_id,
+            "query": query,
+            "total_matches": len(scored),
+            "hits": hits,
+            "content_matches": content_hits,
+        }
 
     def expand(
         self,

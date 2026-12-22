@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>GlanceSlice Studio — MAP -> INDEX -> SOURCE</title>
+<style>
+  :root {
+    --cobalt: #083090;
+    --cobalt-dark: #062166;
+    --grid: rgba(255,255,255,0.08);
+    --yellow: #FFD84D;
+    --cyan: #8CE6FF;
+    --white: #F8FAFF;
+    --muted: #B8CCF5;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: var(--cobalt);
+    background-image:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+    color: var(--white);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 24px;
+    background: var(--cobalt-dark);
+    border-bottom: 2px solid var(--white);
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand { font-weight: 800; letter-spacing: 0.08em; font-size: 18px; color: var(--yellow); }
+  .brand span { color: var(--white); font-weight: 500; font-size: 13px; margin-left: 10px; }
+  select, input, button {
+    background: #0B2975;
+    color: var(--white);
+    border: 1.5px solid var(--cyan);
+    padding: 7px 12px;
+    border-radius: 4px;
+    font-size: 13px;
+  }
+  button { background: var(--yellow); color: #061C54; border-color: var(--yellow); font-weight: 700; cursor: pointer; }
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px;
+    padding: 14px 24px;
+  }
+  .metric {
+    background: rgba(6,33,102,0.88);
+    border: 1.5px solid rgba(140,230,255,0.45);
+    padding: 12px 14px;
+  }
+  .metric .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .metric .v { font-size: 24px; font-weight: 800; color: var(--yellow); margin-top: 3px; font-family: Consolas, monospace; }
+  .metric .s { font-size: 11px; color: var(--cyan); margin-top: 2px; }
+  main {
+    display: grid;
+    grid-template-columns: 1.45fr 0.85fr 1fr;
+    gap: 16px;
+    padding: 0 24px 24px;
+    align-items: start;
+  }
+  @media (max-width: 1120px) { main { grid-template-columns: 1fr; } }
+  .pane {
+    background: rgba(6,33,102,0.92);
+    border: 2px solid var(--white);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .pane-h {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 14px;
+    background: #051A52;
+    border-bottom: 1.5px solid var(--cyan);
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    font-size: 13px;
+    color: var(--yellow);
+  }
+  .map-wrap { position: relative; width: 100%; background: #072676; }
+  .map-wrap img { display: block; width: 100%; height: auto; }
+  .hotspot {
+    position: absolute;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .hotspot:hover, .hotspot.active {
+    border-color: var(--yellow);
+    background: rgba(255, 216, 77, 0.2);
+  }
+  .index-list { max-height: 540px; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .row {
+    padding: 8px 10px;
+    background: #0B2975;
+    border: 1px solid rgba(140,230,255,0.3);
+    cursor: pointer;
+    font-family: Consolas, monospace;
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .row:hover, .row.active { border-color: var(--yellow); background: #123794; }
+  .badge { background: var(--yellow); color: #061C54; font-weight: 800; padding: 1px 6px; border-radius: 2px; }
+  pre {
+    margin: 0;
+    padding: 14px;
+    max-height: 540px;
+    overflow: auto;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--white);
+    background: #041545;
+  }
+  .source-meta { padding: 8px 14px; font-size: 12px; color: var(--cyan); border-bottom: 1px solid rgba(140,230,255,0.25); }
+  .stale { color: var(--yellow); font-weight: 700; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">GLANCESLICE STUDIO <span>MAP &rarr; INDEX &rarr; SOURCE</span></div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+    <select id="snapSelect"></select>
+    <input id="searchBox" placeholder="Search Plane C symbols (e.g. Router)..." style="width:240px;" />
+    <button id="searchBtn">Search</button>
+  </div>
+</header>
+
+<section class="metrics" id="metrics"></section>
+
+<main>
+  <section class="pane">
+    <div class="pane-h"><span>1. MAP (CLICK ANY SYMBOL OR MODULE)</span><span id="mapMeta"></span></div>
+    <div class="map-wrap" id="mapWrap">
+      <img id="mapImg" alt="Master Architecture Flowchart Map" />
+      <div id="hotspots"></div>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-h"><span>2. INDEX (PLANE C ANCHORS)</span><span id="idxCount"></span></div>
+    <div class="index-list" id="indexList"></div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-h"><span>3. SOURCE (EXACT LOSSLESS SLICE)</span><span id="srcId">Select an anchor</span></div>
+    <div class="source-meta" id="srcMeta">Click any hotspot on MAP or row in INDEX to expand verbatim lines with SHA-256 staleness verification.</div>
+    <pre id="srcCode">// Verbatim Plane C output appears here...</pre>
+  </section>
+</main>
+
+<script>
+let currentSnap = null;
+let currentManifest = null;
+
+async function init() {
+  const res = await fetch('/api/snapshots');
+  const data = await res.json();
+  const sel = document.getElementById('snapSelect');
+  sel.innerHTML = '';
+  for (const s of data.snapshots) {
+    const opt = document.createElement('option');
+    opt.value = s.snapshot_id;
+    opt.textContent = `${s.snapshot_id} (Gen ${s.generation}) — ${s.objective.slice(0, 48)}`;
+    sel.appendChild(opt);
+  }
+  sel.onchange = () => loadSnapshot(sel.value);
+  document.getElementById('searchBtn').onclick = runSearch;
+  document.getElementById('searchBox').onkeydown = (e) => { if (e.key === 'Enter') runSearch(); };
+  if (data.snapshots.length) loadSnapshot(data.snapshots[data.snapshots.length - 1].snapshot_id);
+}
+
+async function loadSnapshot(snapId) {
+  currentSnap = snapId;
+  const res = await fetch(`/api/snapshot/${encodeURIComponent(snapId)}`);
+  currentManifest = await res.json();
+  renderMetrics(currentManifest);
+  renderMap(currentManifest);
+  renderIndex(currentManifest.anchors);
+}
+
+function renderMetrics(m) {
+  const a = m.token_accounting;
+  const prov = a.image_tokens_by_provider;
+  const cards = [
+    ['Raw Source Tokens', a.raw_total_tokens.toLocaleString(), `${m.modules.length} files | ${m.edges.length} edges`],
+    ['Compacted Total', a.compacted_total_tokens.toLocaleString(), `Control ${a.control_plane_tokens} + Index ${a.compact_index_tokens} + Img ${a.image_tokens_target}`],
+    ['Compression Ratio', `${a.compression_ratio}x`, `${a.savings_percent}% tokens saved (${a.tokens_saved.toLocaleString()}t)`],
+    ['Vision Cost by Model', `G:${prov.gemini} / O:${prov.openai}`, `Claude:${prov.claude} | Claude-Hi:${prov.claude_high}`],
+    ['Generation Lineage', `GEN ${m.generation}`, m.parent_snapshot_id ? `Parent: ${m.parent_snapshot_id}` : 'Root Snapshot'],
+  ];
+  document.getElementById('metrics').innerHTML = cards.map(([k, v, s]) =>
+    `<div class="metric"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`
+  ).join('');
+}
+
+function renderMap(m) {
+  const img = document.getElementById('mapImg');
+  img.src = `/api/image/${encodeURIComponent(m.snapshot_id)}/master_map.png`;
+  document.getElementById('mapMeta').textContent = `${m.master_map.width}x${m.master_map.height} PNG`;
+  const hs = document.getElementById('hotspots');
+  hs.innerHTML = '';
+  const W = m.master_map.width, H = m.master_map.height;
+  for (const [sid, box] of Object.entries(m.master_map.symbol_bboxes || {})) {
+    const div = document.createElement('div');
+    div.className = 'hotspot';
+    div.title = `Expand ${sid}`;
+    div.dataset.sid = sid;
+    div.style.left = (box[0] / W * 100) + '%';
+    div.style.top = (box[1] / H * 100) + '%';
+    div.style.width = (box[2] / W * 100) + '%';
+    div.style.height = (box[3] / H * 100) + '%';
+    div.onclick = () => expandAnchor(sid);
+    hs.appendChild(div);
+  }
+}
+
+function renderIndex(anchors) {
+  document.getElementById('idxCount').textContent = `${anchors.length} anchors`;
+  const list = document.getElementById('indexList');
+  list.innerHTML = '';
+  for (const a of anchors.slice(0, 120)) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.dataset.sid = a.short_id;
+    row.innerHTML = `<span><span class="badge">${a.short_id}</span> ${a.qualified_name}</span><span style="color:#8CE6FF">L${a.line_start}-${a.line_end}</span>`;
+    row.onclick = () => expandAnchor(a.short_id);
+    list.appendChild(row);
+  }
+}
+
+async function runSearch() {
+  const q = document.getElementById('searchBox').value.trim();
+  if (!q || !currentSnap) { if (currentManifest) renderIndex(currentManifest.anchors); return; }
+  const res = await fetch(`/api/search?snapshot_id=${encodeURIComponent(currentSnap)}&query=${encodeURIComponent(q)}`);
+  const data = await res.json();
+  renderIndex(data.hits.map(h => ({
+    short_id: h.short_id,
+    qualified_name: `${h.path}::${h.qualified_name}`,
+    line_start: h.lines.split('-')[0],
+    line_end: h.lines.split('-')[1]
+  })));
+}
+
+async function expandAnchor(sid) {
+  document.querySelectorAll('.hotspot,.row').forEach(el => el.classList.toggle('active', el.dataset.sid === sid));
+  const res = await fetch(`/api/expand?snapshot_id=${encodeURIComponent(currentSnap)}&query=${encodeURIComponent(sid)}`);
+  const d = await res.json();
+  document.getElementById('srcId').textContent = d.short_id || sid;
+  document.getElementById('srcMeta').innerHTML =
+    `<b>${d.path || ''}</b> :: ${d.qualified_name || ''} (L${d.line_start}-${d.line_end}) ` +
+    (d.stale ? `<span class="stale">[STALE ON DISK — RELOCATED LIVE]</span>` : `[SHA-256 VERIFIED]`);
+  document.getElementById('srcCode').textContent = d.content || JSON.stringify(d, null, 2);
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,13 +1,10 @@
-"""Wrap-penalty optimal visual sheet layout solver.
+"""Wrap-penalty optimal visual sheet layout solver (v2).
 
-Directly generalizes the mathematical formulation from THESIS.md:
-  column_width(c) = (W - 2m - (c - 1)g) / c
-  chars_per_row(c, f) = floor((column_width(c) - G) / (alpha * f))
-  visual_rows(c, f) = sum_i max(1, ceil(L_i / chars_per_row(c, f)))
-  pages(c, f) = ceil(visual_rows(c, f) / (c * rows_per_column(f)))
-
-Finds the largest readable monospace font size and column count that fits
-within the target page budget and provider canvas without excessive wrapping.
+Improvements over v1:
+- Enforces minimum readable column width (min_chars_per_row=62) so code never
+  wraps awkwardly mid-identifier across cramped 5-column layouts.
+- Adds break-even visual economics calculation so small inputs stay inline text
+  instead of wasting an image token budget.
 """
 
 from __future__ import annotations
@@ -36,24 +33,32 @@ class PackingSolution:
     header_px: int
 
 
+def is_visual_worth_it(raw_text_tokens: int, estimated_image_tokens: int, min_gain_ratio: float = 1.8) -> bool:
+    """Economics guard: only render a PNG sheet if raw text clearly exceeds image token cost."""
+    if raw_text_tokens <= 0 or estimated_image_tokens <= 0:
+        return False
+    return raw_text_tokens >= int(math.ceil(estimated_image_tokens * min_gain_ratio))
+
+
 def solve_optimal_packing(
     line_lengths: Sequence[int],
     canvas_width: int,
     canvas_height: int,
     max_pages: int = 3,
     min_font_px: int = 12,
-    max_font_px: int = 26,
+    max_font_px: int = 24,
     alpha: float = 0.60,
     beta: float = 1.28,
-    max_wrap_ratio: float = 0.22,
+    max_wrap_ratio: float = 0.16,
+    min_chars_per_row: int = 62,
 ) -> PackingSolution:
-    """Choose (font_px, columns) maximizing glyph legibility within max_pages."""
+    """Choose (font_px, columns) maximizing glyph legibility with crisp column widths."""
     lengths = list(line_lengths) if line_lengths else [1]
     total_lines = len(lengths)
-    margin = max(24, int(canvas_width * 0.02))
+    margin = max(22, int(canvas_width * 0.018))
     gap = max(16, int(canvas_width * 0.014))
-    header_px = max(56, int(canvas_height * 0.055))
-    footer_px = max(24, int(canvas_height * 0.024))
+    header_px = max(52, int(canvas_height * 0.05))
+    footer_px = max(20, int(canvas_height * 0.02))
     usable_h = max(120, canvas_height - header_px - footer_px)
 
     best: PackingSolution | None = None
@@ -65,12 +70,10 @@ def solve_optimal_packing(
         rows_per_col = max(1, int(math.floor(usable_h / line_h)))
         gutter_px = int(math.ceil(char_w * 6.5))
 
-        for cols in range(1, 8):
+        for cols in range(1, 6):
             col_w = int((canvas_width - 2 * margin - (cols - 1) * gap) / cols)
-            if col_w <= gutter_px + int(char_w * 28):
-                continue
             chars_per_row = int(math.floor((col_w - gutter_px) / char_w))
-            if chars_per_row < 28:
+            if chars_per_row < 36:
                 continue
 
             vis_rows = 0
@@ -103,13 +106,17 @@ def solve_optimal_packing(
                 header_px=header_px,
             )
 
-            if fallback is None or (cand.pages, -cand.font_px, cand.wrap_ratio) < (
-                fallback.pages, -fallback.font_px, fallback.wrap_ratio
+            # Penalize narrow columns heavily even in fallback
+            narrow_penalty = 0 if chars_per_row >= min_chars_per_row else 1
+            if fallback is None or (narrow_penalty, cand.pages, cand.wrap_ratio, -cand.font_px) < (
+                0 if fallback.chars_per_row >= min_chars_per_row else 1,
+                fallback.pages,
+                fallback.wrap_ratio,
+                -fallback.font_px,
             ):
                 fallback = cand
 
-            if pages <= max_pages and wrap_ratio <= max_wrap_ratio:
-                # Maximize font_px first, then minimize pages, then minimize wrap_ratio
+            if chars_per_row >= min_chars_per_row and pages <= max_pages and wrap_ratio <= max_wrap_ratio:
                 if best is None or (cand.font_px, -cand.pages, -cand.wrap_ratio) > (
                     best.font_px, -best.pages, -best.wrap_ratio
                 ):
