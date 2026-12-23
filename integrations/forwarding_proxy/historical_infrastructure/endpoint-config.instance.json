@@ -1,0 +1,15 @@
+{
+  "listener": {
+    "host": "127.0.0.1",
+    "port": 8787
+  },
+  "native_client_target": "http://127.0.0.1:8787/heartbeat",
+  "heartbeat_upstream": "https://hackatime.instance.invalid/api/heartbeats",
+  "sync_target": "http://127.0.0.1:8787/sync",
+  "sync_upstream": "http://127.0.0.1:8788/session-events",
+  "heartbeat_mode": "legacy_compatibility",
+  "body_policy": "preserve_bytes",
+  "user_agent_policy": "preserve_incoming",
+  "audit_log": "./audit/relay.jsonl",
+  "authorization": "environment_only"
+}
