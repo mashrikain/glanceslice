@@ -83,6 +83,76 @@ class AnchorStore:
             raise FileNotFoundError(f"Snapshot `{snapshot_id}` not found in {self.snapshots_dir}")
         return json.loads(path.read_text(encoding="utf-8"))
 
+    def gc(self, *, keep_latest: int = 10, max_store_mb: float = 250.0) -> dict[str, Any]:
+        """Garbage-collect old snapshots and unreferenced content-addressed blobs."""
+        import shutil
+
+        snaps_meta: list[tuple[str, str, Path]] = []
+        if self.snapshots_dir.exists():
+            for d in self.snapshots_dir.iterdir():
+                m = d / "manifest.json"
+                if m.exists():
+                    try:
+                        data = json.loads(m.read_text(encoding="utf-8"))
+                        snaps_meta.append((str(data.get("created_at", "")), d.name, d))
+                    except Exception:
+                        snaps_meta.append(("", d.name, d))
+        snaps_meta.sort(key=lambda t: (t[0], t[1]))
+
+        removed_snaps: list[str] = []
+        while len(snaps_meta) > max(1, keep_latest):
+            _, sid, sdir = snaps_meta.pop(0)
+            shutil.rmtree(sdir, ignore_errors=True)
+            removed_snaps.append(sid)
+
+        # Also prune oldest if total store size exceeds max_store_mb
+        def _dir_bytes(path: Path) -> int:
+            return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.exists() else 0
+
+        max_bytes = int(max_store_mb * 1024 * 1024)
+        while len(snaps_meta) > 1 and _dir_bytes(self.root) > max_bytes:
+            _, sid, sdir = snaps_meta.pop(0)
+            shutil.rmtree(sdir, ignore_errors=True)
+            removed_snaps.append(sid)
+
+        # Collect all still-referenced blob digests
+        referenced: set[str] = set()
+        for _, _, sdir in snaps_meta:
+            m = sdir / "manifest.json"
+            if not m.exists():
+                continue
+            try:
+                data = json.loads(m.read_text(encoding="utf-8"))
+                for a in data.get("anchors", []):
+                    if a.get("file_sha256"):
+                        referenced.add(a["file_sha256"])
+                for h in data.get("history_records", []):
+                    if h.get("blob_sha256"):
+                        referenced.add(h["blob_sha256"])
+                for mod in data.get("modules", []):
+                    if mod.get("file_sha256"):
+                        referenced.add(mod["file_sha256"])
+            except Exception:
+                continue
+
+        removed_blobs = 0
+        if self.blobs_dir.exists():
+            for bf in list(self.blobs_dir.glob("*.txt")):
+                digest = bf.stem
+                if digest not in referenced:
+                    try:
+                        bf.unlink()
+                        removed_blobs += 1
+                    except OSError:
+                        continue
+
+        return {
+            "kept_snapshots": len(snaps_meta),
+            "removed_snapshots": removed_snaps,
+            "removed_orphan_blobs": removed_blobs,
+            "store_size_mb": round(_dir_bytes(self.root) / (1024 * 1024), 2),
+        }
+
     def list_snapshots(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         if not self.snapshots_dir.exists():

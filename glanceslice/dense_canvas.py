@@ -37,6 +37,12 @@ from pygments import lex
 from pygments.lexers import JavascriptLexer, JsonLexer, PythonLexer, TextLexer, TypeScriptLexer
 from pygments.token import Token
 
+from .compactors_structured import (
+    coalesce_python_imports,
+    fold_json_text,
+    fold_logs,
+    fold_repeated_lines,
+)
 from .glyphs import GlyphSafeFontChain
 from .schema import ProviderProfile
 from .tokens import count_text_tokens, estimate_image_tokens
@@ -191,7 +197,11 @@ class RenderConfig:
     use_syntax_color: bool = True
     bold_headers: bool = True
     flow_sep: str = " ; "
-    draw_sparse_line_marker: bool = True  # tiny L# micro-tag on every 20th code line when inline
+    draw_sparse_line_marker: bool = True  # tiny L# micro-tag on every 25th line when inline
+    rainbow_brackets: bool = False        # color-code {} vs () vs [] to eliminate bracket confusion!
+    distinct_digits: bool = False         # render digits 0-9 in crisp distinct hue (solves 0/O & 1/l!)
+    foveated: bool = False                # render def/class/@/high-entropy lines at +1px BOLD!
+    structured_fold: bool = False         # apply reversible log-template, JSON-TSV, repeat & import folding!
 
 
 @dataclasses.dataclass
@@ -259,6 +269,67 @@ def _lex_line(text: str, language: str, pal: dict[str, str], use_syntax: bool) -
     if len(chars) != len(text):
         return text, [pal["text"]] * len(text)
     return "".join(chars), cols
+
+
+def _apply_disambiguation_colors(text: str, colors: list[str], cfg: RenderConfig) -> list[str]:
+    """Optional high-clarity disambiguation coloring for 8px-9px OCR:
+    - Rainbow brackets: `{}` vivid magenta, `()` cobalt blue, `[]` emerald green
+    - Distinct digits: `0-9` vivid burnt crimson-orange (never mistaken for O/l/I)
+    """
+    if not (cfg.rainbow_brackets or cfg.distinct_digits) or not text:
+        return colors
+    is_dark = cfg.theme == "dark_crisp"
+    c_brace = "#FF7CE5" if is_dark else "#B8007A"
+    c_paren = "#60C5FF" if is_dark else "#0052CC"
+    c_brack = "#4ADE80" if is_dark else "#007A4D"
+    c_digit = "#FDBA74" if is_dark else "#B91C1C"
+    out = list(colors)
+    for i, ch in enumerate(text):
+        if cfg.rainbow_brackets:
+            if ch in "{}":
+                out[i] = c_brace
+                continue
+            if ch in "()":
+                out[i] = c_paren
+                continue
+            if ch in "[]":
+                out[i] = c_brack
+                continue
+        if cfg.distinct_digits and ch.isdigit():
+            out[i] = c_digit
+    return out
+
+
+def _is_foveated_focus_line(text: str, chunk_kind: str) -> bool:
+    s = text.lstrip()
+    if chunk_kind == "code":
+        return s.startswith(("def ", "async def ", "class ", "@", "export ", "function ", "func ", "pub fn "))
+    if chunk_kind in {"log", "json"}:
+        return s.startswith(("@T", "[")) and ("(" in s or "rows]" in s)
+    return s.startswith(("DECISION", "BLOCKER", "ERROR", "USER", "ASSISTANT"))
+
+
+def _fold_chunk_for_display(chunk: StreamChunk, enabled: bool) -> StreamChunk:
+    """Apply lossless reversible structured folding for visual Plane B."""
+    if not enabled:
+        return chunk
+    txt = chunk.text
+    if chunk.kind == "log":
+        folded = fold_logs(txt)
+        if folded.exact_roundtrip_ok and folded.template_map:
+            return dataclasses.replace(chunk, text=folded.folded_text, label=f"{chunk.label} [T:{len(folded.template_map)}]")
+        rep = fold_repeated_lines(txt)
+        if rep != txt:
+            return dataclasses.replace(chunk, text=rep)
+    elif chunk.kind == "json" or chunk.language == "json":
+        fj, ok = fold_json_text(txt)
+        if ok:
+            return dataclasses.replace(chunk, text=fj, label=f"{chunk.label} [TSV]")
+    elif chunk.language == "python":
+        ci = coalesce_python_imports(txt)
+        if ci != txt:
+            return dataclasses.replace(chunk, text=ci)
+    return chunk
 
 
 def _strip_indent(raw: str, indent_mode: str) -> tuple[int, str]:
@@ -527,6 +598,10 @@ def render_dense_page(
     draw = ImageDraw.Draw(img)
 
     font_chain = GlyphSafeFontChain(primary=cfg.font_family, size=cfg.font_px * scale)
+    fovea_font_chain = GlyphSafeFontChain(
+        primary="arial_narrow_bold" if "narrow" in cfg.font_family else "segoe_ui_bold",
+        size=max(cfg.font_px * scale, int((cfg.font_px + 1) * scale)),
+    ) if cfg.foveated else font_chain
     hdr_font_chain = GlyphSafeFontChain(
         primary="arial_narrow_bold" if cfg.bold_headers else cfg.font_family,
         size=max(6 * scale, int(cfg.font_px * scale * 0.96)),
@@ -543,8 +618,10 @@ def render_dense_page(
         else (max(1.0, cfg.min_blank_gap_px * scale) if cfg.blank_mode == "hairline" else 0.0)
     )
 
+    # Optional lossless structured folding (Drain logs / JSON TSV / Python imports!)
+    display_chunks = [_fold_chunk_for_display(ch, cfg.structured_fold) for ch in chunks]
     col_rects = _compute_column_rects(cfg, W, H, scale)
-    items = _prepare_stream_items(chunks, cfg, pal)
+    items = _prepare_stream_items(display_chunks, cfg, pal)
 
     if cfg.gutter_mode == "full":
         gutter_w = int(gutter_font_chain.measure("9999") + 4 * scale)
@@ -557,6 +634,7 @@ def render_dense_page(
     for ch in chunks:
         for idx, ln in enumerate(ch.text.splitlines()):
             chunk_line_map[(ch.chunk_id, ch.start_line + idx)] = ln
+    display_chunk_by_id = {ch.chunk_id: ch for ch in display_chunks}
 
     # --- LAYOUT PASS (record Pass-1 backgrounds + Pass-2 glyphs separately for ZERO clipping!) ---
     bg_ops: list[tuple[tuple[float, float, float, float], str]] = []
@@ -622,14 +700,19 @@ def render_dense_page(
         text_x = x0 + gutter_w + indent_px + (1 * scale if gutter_w == 0 else 2 * scale)
         avail_w = max(24.0, (x1 - 1 * scale) - text_x)
 
-        segs = _wrap_text_to_width(it.text, it.colors, avail_w, font_chain)
+        use_fovea = cfg.foveated and _is_foveated_focus_line(it.text, it.chunk_kind)
+        active_fc = fovea_font_chain if use_fovea else font_chain
+        eff_line_h = line_h + (1.2 * scale if use_fovea else 0.0)
+        styled_cols = _apply_disambiguation_colors(it.text, it.colors, cfg)
+
+        segs = _wrap_text_to_width(it.text, styled_cols, avail_w, active_fc)
         content_items_total += 1
         if len(segs) > 1:
             wrapped_segments += len(segs) - 1
 
         placed = False
         for seg_idx, (seg_txt, seg_cols) in enumerate(segs):
-            if y + line_h > bot_y:
+            if y + eff_line_h > bot_y:
                 col_idx += 1
                 if col_idx >= len(col_rects):
                     break
@@ -642,39 +725,43 @@ def render_dense_page(
                 row_bg = pal["zebra"] if (it.chunk_kind == "code" or not cfg.show_chunk_tint) else base_bg
             else:
                 row_bg = base_bg
+            if use_fovea and cfg.theme != "dark_crisp":
+                row_bg = "#EEF2FF"
+            elif use_fovea and cfg.theme == "dark_crisp":
+                row_bg = "#132957"
             if row_bg != pal["bg"]:
-                bg_ops.append(((x0, y, x1, y + line_h), row_bg))
+                bg_ops.append(((x0, y, x1, y + eff_line_h), row_bg))
 
             if gutter_w > 0:
-                bg_ops.append(((x0, y, x0 + gutter_w, y + line_h), pal["gutter_bg"]))
+                bg_ops.append(((x0, y, x0 + gutter_w, y + eff_line_h), pal["gutter_bg"]))
                 if seg_idx == 0 and it.gutter:
                     text_ops.append(("gut", x0 + 1 * scale, y, it.gutter, None, pal["gutter_fg"]))
 
             if cfg.indent_mode == "bars" and it.indent_levels > 0:
                 bx = x0 + gutter_w + 1 * scale
                 for lv in range(min(it.indent_levels, 8)):
-                    bg_ops.append(((bx, y, bx + max(1, cfg.indent_bar_px * scale), y + line_h), INDENT_BAR_COLORS[lv % len(INDENT_BAR_COLORS)]))
+                    bg_ops.append(((bx, y, bx + max(1, cfg.indent_bar_px * scale), y + eff_line_h), INDENT_BAR_COLORS[lv % len(INDENT_BAR_COLORS)]))
                     bx += bar_step
 
             if seg_idx > 0:
-                bg_ops.append(((x0 + gutter_w, y + line_h * 0.3, x0 + gutter_w + 2 * scale, y + line_h * 0.7), pal["sep_mark"]))
+                bg_ops.append(((x0 + gutter_w, y + eff_line_h * 0.3, x0 + gutter_w + 2 * scale, y + eff_line_h * 0.7), pal["sep_mark"]))
 
-            # Inline micro-anchor every 25th line so LLM can cite exact line numbers even with 0px gutter!
             draw_x = text_x
-            if cfg.gutter_mode == "inline" and cfg.draw_sparse_line_marker and seg_idx == 0 and it.chunk_kind in {"code", "log"} and (it.line_no % 25 == 0):
+            already_numbered_log = cfg.structured_fold and it.chunk_kind == "log" and it.text.startswith("L") and ":" in it.text[:8]
+            if cfg.gutter_mode == "inline" and cfg.draw_sparse_line_marker and not already_numbered_log and seg_idx == 0 and it.chunk_kind in {"code", "log"} and (it.line_no % 25 == 0):
                 tag = f"L{it.line_no} "
                 tw = gutter_font_chain.measure(tag)
-                bg_ops.append(((draw_x, y, draw_x + tw - 1, y + line_h), pal["gutter_bg"]))
-                text_ops.append(("gut", draw_x, y, tag, None, pal["pill_bg"] if cfg.theme != "dark_crisp" else pal["pill_bg"]))
+                bg_ops.append(((draw_x, y, draw_x + tw - 1, y + eff_line_h), pal["gutter_bg"]))
+                text_ops.append(("gut", draw_x, y, tag, None, pal["pill_bg"]))
                 draw_x += tw
 
-            text_ops.append(("txt", draw_x, y, seg_txt, seg_cols, pal["text"]))
+            text_ops.append(("fov" if use_fovea else "txt", draw_x, y, seg_txt, seg_cols, pal["text"]))
             min_x_used = min(min_x_used, x0)
             min_y_used = min(min_y_used, int(y))
             max_x_used = max(max_x_used, x1)
-            max_y_used = max(max_y_used, int(y + line_h))
+            max_y_used = max(max_y_used, int(y + eff_line_h))
 
-            y += line_h
+            y += eff_line_h
             rows_drawn += 1
             chars_packed += len(seg_txt)
             zebra_toggle += 1
@@ -682,13 +769,16 @@ def render_dense_page(
 
         if placed:
             lines_packed += 1
-            orig_ln = chunk_line_map.get((it.chunk_id, it.line_no), it.text)
+            # When structured_fold rewrites logs with `@T1` + `L<k>:...`, map L<k> back to original line <k>!
+            orig_ln_no = it.line_no
+            if cfg.structured_fold and it.chunk_kind == "log" and it.text.startswith("L") and ":" in it.text:
+                prefix_num = it.text[1:].split(":", 1)[0]
+                if prefix_num.isdigit():
+                    orig_ln_no = int(prefix_num)
+            orig_ln = chunk_line_map.get((it.chunk_id, orig_ln_no), it.text)
             chunk_raw_texts.setdefault(it.chunk_id, []).append(orig_ln)
-            # Count exact raw lines covered (including merged smart_flow/hybrid_flow lines)
-            covered_chars = max(len(orig_ln), it.raw_char_count)
-            chunk_orig_lines_packed.setdefault(it.chunk_id, set()).add(it.line_no)
-            if it.raw_char_count > len(orig_ln) + 2:
-                # Track approximate contiguous lines absorbed into this merged row
+            chunk_orig_lines_packed.setdefault(it.chunk_id, set()).add(orig_ln_no)
+            if not cfg.structured_fold and it.raw_char_count > len(orig_ln) + 2:
                 scan = it.line_no + 1
                 absorbed = len(orig_ln) + 1
                 while absorbed < it.raw_char_count and (it.chunk_id, scan) in chunk_line_map:
@@ -721,6 +811,8 @@ def render_dense_page(
             hdr_font_chain.draw(draw, tx, ty, txt, default_color=dcol)
         elif mode == "gut":
             gutter_font_chain.draw(draw, tx, ty, txt, default_color=dcol)
+        elif mode == "fov":
+            fovea_font_chain.draw(draw, tx, ty, txt, colors=cols, default_color=dcol)
         else:
             font_chain.draw(draw, tx, ty, txt, colors=cols, default_color=dcol)
 
@@ -754,8 +846,16 @@ def render_dense_page(
     ratio = round(raw_tokens_packed / max(1, img_tokens_target), 2)
     audit = font_chain.audit_text(packed_raw_text)
 
+    # If a JSON/folded chunk drew all its display lines, mark original chunk complete
     for ch in chunks:
         if ch.chunk_id in chunk_orig_lines_packed:
+            dch = display_chunk_by_id.get(ch.chunk_id, ch)
+            if cfg.structured_fold and dch.kind == "json" and len(chunk_raw_texts.get(ch.chunk_id, [])) >= len([x for x in dch.text.splitlines() if x.strip()]):
+                chunks_completed.add(ch.chunk_id)
+                continue
+            if cfg.structured_fold and ch.language == "python" and len(chunk_raw_texts.get(ch.chunk_id, [])) >= len([x for x in dch.text.splitlines() if x.strip()]):
+                chunks_completed.add(ch.chunk_id)
+                continue
             non_empty_lines = {
                 ch.start_line + idx
                 for idx, ln in enumerate(ch.text.splitlines())

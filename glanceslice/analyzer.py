@@ -18,7 +18,8 @@ from .tokens import count_text_tokens
 
 SUPPORTED_CODE_EXTS = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
-    ".md", ".json", ".toml", ".yaml", ".yml", ".txt", ".sh", ".ps1",
+    ".go", ".rs", ".java", ".c", ".h", ".cpp", ".hpp",
+    ".md", ".json", ".toml", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".html", ".css",
 }
 
 SKIP_DIRS = {
@@ -122,10 +123,22 @@ def _detect_language(path: Path) -> str:
         return "typescript"
     if ext in {".js", ".jsx", ".mjs", ".cjs"}:
         return "javascript"
+    if ext == ".go":
+        return "go"
+    if ext == ".rs":
+        return "rust"
+    if ext in {".c", ".h", ".cpp", ".hpp"}:
+        return "c"
+    if ext == ".java":
+        return "java"
     if ext == ".md":
         return "markdown"
     if ext == ".json":
         return "json"
+    if ext == ".html":
+        return "html"
+    if ext == ".css":
+        return "css"
     return "text"
 
 
@@ -373,6 +386,100 @@ def _analyze_js_ts(rel_path: str, text: str) -> tuple[list[str], list[SymbolInfo
     return imports, symbols
 
 
+_GO_DEF_RE = re.compile(r"^\s*(?:func\s+(?:\([^)]+\)\s+)?([A-Za-z_]\w*)\s*\(([^)]*)\)|type\s+([A-Za-z_]\w*)\s+(struct|interface)\b)")
+_RUST_DEF_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\(([^)]*)\)|struct\s+([A-Za-z_]\w*)|enum\s+([A-Za-z_]\w*)|trait\s+([A-Za-z_]\w*)|impl(?:<[^>]*>)?\s+([A-Za-z_][\w:<>]*))")
+
+
+def _analyze_go_rust(rel_path: str, text: str, lang: str) -> tuple[list[str], list[SymbolInfo]]:
+    imports: list[str] = []
+    symbols: list[SymbolInfo] = []
+    lines = text.splitlines()
+    n = len(lines)
+    pat = _GO_DEF_RE if lang == "go" else _RUST_DEF_RE
+    for i, ln in enumerate(lines):
+        if lang == "go" and ln.strip().startswith("import "):
+            for qm in re.findall(r'"([^"]+)"', ln):
+                imports.append(qm)
+        elif lang == "rust" and ln.strip().startswith("use "):
+            um = re.match(r"^\s*use\s+([^;]+);", ln)
+            if um:
+                imports.append(um.group(1).strip())
+        m = pat.match(ln)
+        if not m:
+            continue
+        start_ln = i + 1
+        if lang == "go":
+            if m.group(1):
+                kind, name, sig = "function", m.group(1), ln.strip()[:120]
+            else:
+                kind, name, sig = "class", m.group(3), ln.strip()[:120]
+        else:
+            name = next((g for g in m.groups() if g), f"sym_{start_ln}")
+            kind = "function" if m.group(1) else "class"
+            sig = ln.strip()[:120]
+        depth = 0
+        seen_open = False
+        end_ln = start_ln
+        for j in range(i, min(n, i + 300)):
+            depth += lines[j].count("{") - lines[j].count("}")
+            if "{" in lines[j]:
+                seen_open = True
+            end_ln = j + 1
+            if seen_open and depth <= 0:
+                break
+        snippet, b_start, b_end = slice_lines_with_bytes(text, start_ln, end_ln)
+        symbols.append(
+            SymbolInfo(
+                path=rel_path,
+                qualified_name=name,
+                short_name=name,
+                kind=kind,
+                signature=sig,
+                line_start=start_ln,
+                line_end=end_ln,
+                byte_start=b_start,
+                byte_end=b_end,
+                span_sha256=sha256_text(snippet),
+                text_tokens=count_text_tokens(snippet),
+            )
+        )
+    return imports, symbols
+
+
+def _analyze_json_keys(rel_path: str, text: str) -> list[SymbolInfo]:
+    import json as _json
+    try:
+        data = _json.loads(text)
+    except Exception:
+        return _analyze_generic_blocks(rel_path, text)
+    if not isinstance(data, dict):
+        return _analyze_generic_blocks(rel_path, text)
+    lines = text.splitlines()
+    symbols: list[SymbolInfo] = []
+    for k in list(data.keys())[:40]:
+        needle = f'"{k}"'
+        ln_no = next((idx + 1 for idx, ln in enumerate(lines) if needle in ln), 1)
+        val = data[k]
+        vdesc = f"list[{len(val)}]" if isinstance(val, list) else (f"dict[{len(val)}]" if isinstance(val, dict) else type(val).__name__)
+        snippet, b_start, b_end = slice_lines_with_bytes(text, ln_no, min(len(lines), ln_no + 8))
+        symbols.append(
+            SymbolInfo(
+                path=rel_path,
+                qualified_name=str(k),
+                short_name=str(k),
+                kind="constant",
+                signature=f"{k}: {vdesc}",
+                line_start=ln_no,
+                line_end=min(len(lines), ln_no + 8),
+                byte_start=b_start,
+                byte_end=b_end,
+                span_sha256=sha256_text(snippet),
+                text_tokens=count_text_tokens(snippet),
+            )
+        )
+    return symbols or _analyze_generic_blocks(rel_path, text)
+
+
 def _analyze_generic_blocks(rel_path: str, text: str, chunk_lines: int = 80) -> list[SymbolInfo]:
     lines = text.splitlines()
     if not lines:
@@ -469,6 +576,10 @@ def analyze_files(workspace_root: str | Path, file_paths: Iterable[str | Path]) 
             imports, symbols = _analyze_python(rel, raw)
         elif lang in {"javascript", "typescript"}:
             imports, symbols = _analyze_js_ts(rel, raw)
+        elif lang in {"go", "rust"}:
+            imports, symbols = _analyze_go_rust(rel, raw, lang)
+        elif lang == "json":
+            imports, symbols = [], _analyze_json_keys(rel, raw)
         else:
             imports, symbols = [], _analyze_generic_blocks(rel, raw)
 

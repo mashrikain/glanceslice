@@ -26,38 +26,71 @@ try:
 except Exception:
     _HAS_FONTTOOLS = False
 
+import platform
+
+def _font_search_dirs() -> list[Path]:
+    """Cross-platform font discovery (Windows, macOS, Linux)."""
+    sys_name = platform.system()
+    dirs: list[Path] = []
+    if sys_name == "Windows":
+        dirs.append(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts")
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            dirs.append(Path(local_app) / "Microsoft" / "Windows" / "Fonts")
+    elif sys_name == "Darwin":
+        dirs.extend([
+            Path("/System/Library/Fonts"),
+            Path("/System/Library/Fonts/Supplemental"),
+            Path("/Library/Fonts"),
+            Path.home() / "Library" / "Fonts",
+        ])
+    else:
+        dirs.extend([
+            Path("/usr/share/fonts"),
+            Path("/usr/local/share/fonts"),
+            Path.home() / ".local" / "share" / "fonts",
+            Path.home() / ".fonts",
+        ])
+    return [d for d in dirs if d.exists()]
+
+
 FONTS_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
 
-# Curated primary font registry (compact, sharp, and code-legible)
+# Curated primary font registry (compact, sharp, and cross-platform candidates)
 FONT_REGISTRY: dict[str, list[str]] = {
-    "arial_narrow": ["ARIALN.TTF", "ARIAL.TTF"],
-    "arial_narrow_bold": ["ARIALNB.TTF", "ARIALBD.TTF"],
-    "bahnschrift": ["bahnschrift.ttf", "segoeui.ttf"],
-    "segoe_ui": ["segoeui.ttf", "arial.ttf"],
-    "segoe_ui_bold": ["segoeuib.ttf", "arialbd.ttf"],
-    "arial": ["arial.ttf", "segoeui.ttf"],
-    "arial_bold": ["arialbd.ttf", "segoeuib.ttf"],
-    "tahoma": ["tahoma.ttf", "segoeui.ttf"],
-    "calibri": ["calibri.ttf", "segoeui.ttf"],
-    "cascadia_mono": ["CascadiaMono.ttf", "consola.ttf"],
-    "consolas": ["consola.ttf", "CascadiaMono.ttf"],
-    "consolas_bold": ["consolab.ttf", "CascadiaMono.ttf"],
-    "lucida_console": ["lucon.ttf", "consola.ttf"],
-    "courier": ["cour.ttf", "consola.ttf"],
+    "arial_narrow": ["ARIALN.TTF", "Arial Narrow.ttf", "LiberationSansNarrow-Regular.ttf", "ARIAL.TTF", "DejaVuSansCondensed.ttf"],
+    "arial_narrow_bold": ["ARIALNB.TTF", "Arial Narrow Bold.ttf", "LiberationSansNarrow-Bold.ttf", "ARIALBD.TTF", "DejaVuSansCondensed-Bold.ttf"],
+    "bahnschrift": ["bahnschrift.ttf", "segoeui.ttf", "DejaVuSansCondensed.ttf"],
+    "segoe_ui": ["segoeui.ttf", "SFNS.ttf", "DejaVuSans.ttf", "arial.ttf"],
+    "segoe_ui_bold": ["segoeuib.ttf", "DejaVuSans-Bold.ttf", "arialbd.ttf"],
+    "arial": ["arial.ttf", "Arial.ttf", "LiberationSans-Regular.ttf", "DejaVuSans.ttf"],
+    "arial_bold": ["arialbd.ttf", "Arial Bold.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
+    "tahoma": ["tahoma.ttf", "Tahoma.ttf", "DejaVuSans.ttf"],
+    "calibri": ["calibri.ttf", "Carlito-Regular.ttf", "DejaVuSans.ttf"],
+    "cascadia_mono": ["CascadiaMono.ttf", "Menlo.ttc", "DejaVuSansMono.ttf", "consola.ttf"],
+    "consolas": ["consola.ttf", "Menlo.ttc", "LiberationMono-Regular.ttf", "DejaVuSansMono.ttf"],
+    "consolas_bold": ["consolab.ttf", "LiberationMono-Bold.ttf", "DejaVuSansMono-Bold.ttf"],
+    "lucida_console": ["lucon.ttf", "LiberationMono-Regular.ttf", "consola.ttf"],
+    "courier": ["cour.ttf", "Courier New.ttf", "LiberationMono-Regular.ttf"],
 }
 
 # Ordered global Unicode fallback chain (covers arrows, math, box-drawing, Indic/Bengali, CJK, symbols)
 GLOBAL_FALLBACK_FILES: tuple[str, ...] = (
-    "seguisym.ttf",    # Arrows, math, box-drawing, technical symbols, dingbats
-    "l_10646.ttf",     # Lucida Sans Unicode (broad Latin, Greek, Cyrillic, math)
-    "Nirmala.ttc",     # Bengali, Devanagari, Tamil, Telugu, Indic scripts
-    "vrinda.ttf",      # Legacy Bengali fallback
-    "msyh.ttc",        # Simplified Chinese (CJK)
-    "YuGothR.ttc",     # Japanese
-    "malgun.ttf",      # Korean
-    "ebrima.ttf",      # Ethiopic, N'Ko, Tifinagh, global scripts
-    "arial.ttf",       # Broad Latin/Cyrillic/Arabic/Hebrew
-    "seguiemj.ttf",    # Emoji fallback (rendered monochrome/vector outline)
+    "seguisym.ttf",
+    "l_10646.ttf",
+    "Nirmala.ttc",
+    "vrinda.ttf",
+    "msyh.ttc",
+    "YuGothR.ttc",
+    "malgun.ttf",
+    "ebrima.ttf",
+    "arial.ttf",
+    "DejaVuSans.ttf",
+    "NotoSans-Regular.ttf",
+    "NotoSansBengali-Regular.ttf",
+    "NotoSansCJK-Regular.ttc",
+    "Apple Symbols.ttf",
+    "seguiemj.ttf",
 )
 
 # Clean visible substitutes for zero-width/control chars or unprintable whitespace
@@ -131,21 +164,26 @@ _EMOJI_ASCII_SAFE: dict[str, str] = {
 
 
 def resolve_font_path(name_or_file: str) -> Path | None:
-    """Resolve a registry key or filename to an installed TTF/OTF/TTC path."""
+    """Resolve a registry key or filename across Windows/macOS/Linux font directories."""
     p = Path(name_or_file)
     if p.is_absolute() and p.exists():
         return p
     candidates = FONT_REGISTRY.get(name_or_file.lower(), [name_or_file])
+    search_dirs = _font_search_dirs()
     for c in candidates:
-        full = FONTS_DIR / c
-        if full.exists():
-            return full
-    # Fallback search case-insensitive
+        for d in search_dirs:
+            full = d / c
+            if full.exists():
+                return full
     low = {x.lower() for x in candidates}
-    if FONTS_DIR.exists():
-        for entry in FONTS_DIR.iterdir():
-            if entry.name.lower() in low:
-                return entry
+    for d in search_dirs:
+        try:
+            for root, _, files in os.walk(d):
+                for f in files:
+                    if f.lower() in low:
+                        return Path(root) / f
+        except OSError:
+            continue
     return None
 
 

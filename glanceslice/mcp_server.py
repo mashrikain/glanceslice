@@ -20,6 +20,7 @@ from typing import Any
 
 from . import __version__
 from .compactor import GlanceSliceCompactor
+from .doctor import run_doctor
 from .schema import CompactionRequest, compaction_input_json_schema
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -122,6 +123,59 @@ class GlanceSliceMCPServer:
                         "provider_profile": {"type": "string", "default": "auto"},
                     },
                 },
+            },
+            {
+                "name": "glanceslice_auto",
+                "description": (
+                    "Zero-config git-aware compaction: auto-discovers workspace files, auto-promotes git-modified/"
+                    "untracked files to VERBATIM, redacts secrets, folds logs/JSON, and emits a 3-plane packet."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["workspace_root"],
+                    "properties": {
+                        "workspace_root": {"type": "string"},
+                        "objective": {"type": "string", "default": "Understand, debug, and edit active repository files"},
+                        "provider_profile": {"type": "string", "default": "auto"},
+                        "parent_snapshot_id": {"type": ["string", "null"]},
+                        "max_sheet_pages": {"type": "integer", "default": 3},
+                    },
+                },
+            },
+            {
+                "name": "glanceslice_compact_transcript",
+                "description": (
+                    "Ingest a real Claude Code / OpenAI Codex JSONL or Markdown session transcript, deduplicate "
+                    "redundant file reads, infer priority tiers automatically, redact secrets, and emit a 3-plane packet."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["workspace_root", "transcript_path"],
+                    "properties": {
+                        "workspace_root": {"type": "string"},
+                        "transcript_path": {"type": "string"},
+                        "objective": {"type": "string", "default": ""},
+                        "provider_profile": {"type": "string", "default": "auto"},
+                        "parent_snapshot_id": {"type": ["string", "null"]},
+                        "max_sheet_pages": {"type": "integer", "default": 3},
+                    },
+                },
+            },
+            {
+                "name": "glanceslice_gc",
+                "description": "Prune old snapshots and unreferenced content-addressed blobs under disk budget.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "keep_latest": {"type": "integer", "default": 10},
+                        "max_store_mb": {"type": "number", "default": 250.0},
+                    },
+                },
+            },
+            {
+                "name": "glanceslice_doctor",
+                "description": "Check dependencies, cross-platform fonts, zero-tofu glyph coverage, git, and store health.",
+                "inputSchema": {"type": "object", "properties": {}},
             },
             {
                 "name": "glanceslice_status",
@@ -238,6 +292,38 @@ class GlanceSliceMCPServer:
                 "content": [{"type": "text", "text": json.dumps(brief, indent=2, ensure_ascii=False)}],
                 "isError": False,
             }
+
+        if name == "glanceslice_auto":
+            manifest = self.compactor.auto_compact(
+                workspace_root=str(arguments["workspace_root"]),
+                objective=str(arguments.get("objective", "Understand, debug, and edit active repository files")),
+                provider_profile=str(arguments.get("provider_profile", "auto")),
+                parent_snapshot_id=arguments.get("parent_snapshot_id") or None,
+                max_sheet_pages=int(arguments.get("max_sheet_pages", 3)),
+            )
+            return self._format_compact_response(manifest)
+
+        if name == "glanceslice_compact_transcript":
+            manifest = self.compactor.compact_transcript(
+                workspace_root=str(arguments["workspace_root"]),
+                transcript_path=str(arguments["transcript_path"]),
+                objective=str(arguments.get("objective", "")),
+                provider_profile=str(arguments.get("provider_profile", "auto")),
+                parent_snapshot_id=arguments.get("parent_snapshot_id") or None,
+                max_sheet_pages=int(arguments.get("max_sheet_pages", 3)),
+            )
+            return self._format_compact_response(manifest)
+
+        if name == "glanceslice_gc":
+            res = self.compactor.store.gc(
+                keep_latest=int(arguments.get("keep_latest", 10)),
+                max_store_mb=float(arguments.get("max_store_mb", 250.0)),
+            )
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": False}
+
+        if name == "glanceslice_doctor":
+            res = run_doctor(self.store_root)
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": not res.get("ok", False)}
 
         if name == "glanceslice_status":
             payload = {

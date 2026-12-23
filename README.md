@@ -1,77 +1,65 @@
-# GlanceSlice V2
+# GlanceSlice v3
 
-GlanceSlice compresses a coding session into a small context packet. An agent can use the images to orient itself, search the snapshot for a symbol, and fetch the original source lines before making a change. V2 adds denser code sheets, searchable anchors, source-backed recompaction, and a local Studio viewer.
+GlanceSlice turns a long coding session into a compact handoff. V3 takes a session transcript and the workspace, keeps the task and important decisions in a brief, and gives the next session a snapshot ID it can use to find relevant history and retrieve exact source.
 
-![GlanceSlice V2 architecture illustration](docs/images/architecture-v2.png)
+![A coding-session transcript becomes a snapshot that carries a decision and its source into the next session.](docs/images/glanceslice-v3-overview.png)
 
-## Install from the checkout
+## Install and try it
 
-Requires Python 3.10 or later. From the GlanceSlice checkout:
+Requires Python 3.10 or later. From the repository checkout, create and activate a virtual environment, then install GlanceSlice.
 
 ```sh
 python -m venv .venv
 ```
 
-Use `.venv/bin/python` on macOS/Linux or `.\.venv\Scripts\python.exe` in PowerShell wherever the examples say `python`.
+Activate it with `source .venv/bin/activate` on macOS or Linux, or `.\.venv\Scripts\Activate.ps1` in PowerShell.
 
 ```sh
 python -m pip install -e .
-python -m glanceslice.cli compact --workspace . --include-all --objective "Find how snapshots are searched and expanded"
+glanceslice doctor
+glanceslice transcript "path/to/workspace" "path/to/session.jsonl"
 ```
 
-Use the returned snapshot ID in these commands. Replace `ANCHOR_ID` with an ID from the search result.
+The transcript command accepts supported Claude Code and Codex JSONL or Markdown transcripts. If you only have the code, run `glanceslice auto "path/to/workspace"` to start with a workspace snapshot.
+
+Use the snapshot ID printed by either command. Replace `ANCHOR_ID` with the ID of a result you want to inspect.
 
 ```sh
-python -m glanceslice.cli search SNAPSHOT_ID expand
-python -m glanceslice.cli expand SNAPSHOT_ID ANCHOR_ID
-python -m glanceslice.cli studio
+glanceslice search SNAPSHOT_ID "symbol or task keyword"
+glanceslice expand SNAPSHOT_ID ANCHOR_ID
+glanceslice studio
 ```
 
-Open **http://127.0.0.1:8765** and select the snapshot to explore its map, index, and source. Studio currently uses the HTML in the checkout, so keep the checkout intact. Use the same `--store` before each subcommand if you choose a custom snapshot store. Treat the snapshot store as private when it contains private source or session history.
+Studio uses an HTML file from this checkout. Open **http://127.0.0.1:8765** to browse the local snapshot store. If you use a custom store, add `--store PATH` before each subcommand and use the same store throughout.
 
-## Connect a coding agent over MCP
+## Connect an MCP client
 
-```sh
-python -m glanceslice.cli install-config --code-dir .
-```
+Run `glanceslice install-config --code-dir .` with the virtual environment active. Merge the relevant entry into your client configuration and restart the client.
 
-Run this with the checkout's virtual-environment Python. It prints settings with absolute paths. Merge the relevant MCP server entry into your client config and restart the client.
-
-| Client | Generated entry | Where to merge it |
+| Client | Generated entry | Config file |
 | --- | --- | --- |
+| Claude Code | `claude_code_mcp_json` | Project `.mcp.json` |
 | Codex CLI | `codex_config_toml` | `~/.codex/config.toml` |
-| Claude Code | `claude_code_mcp_json` | Project-root `.mcp.json` |
 | Cursor | `cursor_mcp_json` | Project `.cursor/mcp.json` or user `~/.cursor/mcp.json` |
 
-Use the MCP entries for initial setup. Lifecycle-hook snippets are optional and depend on the host's hook format. The local stdio server can be launched directly with `python -m glanceslice.cli mcp`.
+Use the CLI path above for a manual handoff. Lifecycle-hook snippets are optional and depend on the client's hook format.
 
-### Prompt for an agent
+> If I give you a transcript path, call `glanceslice_compact_transcript` with that path and the workspace root. Keep the returned snapshot ID in the handoff notes. Search it with `glanceslice_search` and use `glanceslice_expand` to retrieve the exact text before editing. If the source is stale or missing, verify it against the live file.
 
-> Discover the installed GlanceSlice MCP tools. Use `glanceslice_status` to find snapshots for this workspace, or call `glanceslice_compact` with my workspace root and the task objective if you need a fresh one. Use the returned map and index to orient yourself. If `glanceslice_search` is available, search the snapshot for the relevant symbols. Otherwise use the compact index. Before editing or quoting code, use `glanceslice_expand` with the snapshot ID and the candidate anchor or source range and keep the live disk check enabled. If the result is stale, ambiguous, or missing, verify against the current file. Keep snapshot and anchor IDs in handoff notes. If the server offers both recompaction tools, use the brief and apply workflow to rebuild from source and preserve the snapshot lineage.
+## What changed in v3
 
-## How V2 works
+- Transcript ingestion deduplicates repeated reads and uses file activity to prioritize source. The pre-compaction handler can save a snapshot when it receives a valid transcript path.
+- Structured folding groups repeated log patterns and moves shared JSON field names into a table header. The renderer can distinguish similar digits and highlight bracket pairs.
+- Snapshot safeguards skip recognized sensitive files and redact values matching supported credential patterns before storage and rendering. Treat snapshot stores containing private source or transcripts as private.
+- `glanceslice doctor` checks the environment, fonts, and store. `glanceslice gc` prunes old snapshots and unreferenced blobs.
 
-- **Control brief** carries the objective, decisions, blockers, next actions, and any pinned source.
-- **Visual map and packed sheets** give the agent an overview and denser code views. The renderer explores column layouts and font fallbacks, with provider-specific context estimates.
-- **Exact-source store** indexes files, symbols, and history. Search can recover anchors omitted from the compact index. Expand returns verbatim text and can check whether the live file has changed.
+## Folding benchmark
 
-For another compaction pass, V2 can prepare a change-aware brief, resolve line citations against disk, and render fresh images from source. This keeps snapshot lineage without re-encoding old images.
-
-## Benchmark
-
-![V2 token estimates by provider profile on the recorded workload. The bars illustrate relative scale.](docs/images/benchmark-v2.png)
-
-The saved scorecard used eight source files (55,793 raw code tokens) plus 8,442 tokens of generated session history. The values below are local estimates for that workload. Each V2 profile includes the control brief, compact index, pinned text, and estimated image tokens.
-
-| Representation | Estimated tokens | Reduction vs full text |
+| Generated fixture | Original text | Folded text |
 | --- | ---: | ---: |
-| Full text | 64,235 | — |
-| V2, Claude profile | 7,958 | 87.6% |
-| V2, OpenAI profile | 5,101 | 92.1% |
-| V2, Gemini profile | 6,101 | 90.5% |
+| 144-line router log | 7,266 tokens | 3,289 tokens |
+| JSON with 24 records | 1,025 tokens | 422 tokens |
 
-The AST-only index with raw history was 10,144 tokens. The bare AST index was 1,702 tokens and omits history and the visual context. Provider profiles estimate input footprint for this fixture. Actual usage depends on the client and model. The figures do not measure latency, billed cost, or edit accuracy.
+The log reconstructed byte for byte with its template metadata. The folded log count excludes that separate metadata. These counts measure fixture text. Full-session token use and task completion still need a matched agent run.
 
-## Sample output
-
-![Actual map rendered by GlanceSlice V2 on its own source](docs/images/actual-v2-map.png)
+See the [GlanceSlice v2 release](https://github.com/mashrikain/glanceslice/releases/tag/v0.2.0) for the earlier workspace benchmark and snapshot-search workflow.

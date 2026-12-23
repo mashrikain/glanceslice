@@ -43,8 +43,11 @@ from .schema import (
     HistoryItem,
     PriorityTier,
 )
+from .secret_guard import is_sensitive_filename, redact_secrets
+from .security import PathSecurityError, safe_resolve_under_root
 from .sheet_renderer import render_adaptive_sheets
 from .tokens import count_text_tokens, estimate_all_providers, estimate_image_tokens, get_canvas_spec
+from .transcript_ingest import ingest_transcript
 
 
 def _make_snapshot_id(generation: int, seed_text: str) -> str:
@@ -147,9 +150,13 @@ class GlanceSliceCompactor:
 
         target_files: list[Path] = []
         seen_paths: set[Path] = set()
+        blocked_sensitive_files: list[str] = []
 
         def _add_path(p_str: str | Path) -> None:
-            _, abs_p = normalize_rel_path(workspace_root, p_str)
+            rel_s, abs_p = safe_resolve_under_root(workspace_root, p_str, allow_outside=False)
+            if is_sensitive_filename(abs_p):
+                blocked_sensitive_files.append(rel_s)
+                return
             if abs_p.exists() and abs_p.is_file() and abs_p not in seen_paths:
                 seen_paths.add(abs_p)
                 target_files.append(abs_p)
@@ -160,9 +167,45 @@ class GlanceSliceCompactor:
             _add_path(c.path)
         if effective_req.include_unlisted_workspace_files or not target_files:
             for p in discover_workspace_files(workspace_root):
-                _add_path(p)
+                if is_sensitive_filename(p):
+                    blocked_sensitive_files.append(p.name)
+                    continue
+                if p not in seen_paths:
+                    seen_paths.add(p)
+                    target_files.append(p)
 
         graph: CodebaseGraph = analyze_files(workspace_root, target_files)
+        # Apply deterministic secret redaction BEFORE any Plane C blob storage or PNG rendering!
+        total_redactions = 0
+        redaction_counts: dict[str, int] = {}
+        for mod in graph.modules.values():
+            rep = redact_secrets(mod.raw_text, enabled=True)
+            if rep.total_redactions > 0:
+                mod.raw_text = rep.text
+                total_redactions += rep.total_redactions
+                for k, v in rep.counts_by_kind.items():
+                    redaction_counts[k] = redaction_counts.get(k, 0) + v
+
+        # Redact secrets inside history items too
+        safe_history_items: list[HistoryItem] = []
+        for h in effective_req.history_items:
+            hrep = redact_secrets(h.content, enabled=True)
+            if hrep.total_redactions > 0:
+                total_redactions += hrep.total_redactions
+                for k, v in hrep.counts_by_kind.items():
+                    redaction_counts[k] = redaction_counts.get(k, 0) + v
+            safe_history_items.append(
+                HistoryItem(
+                    item_id=h.item_id,
+                    kind=h.kind,
+                    title=h.title,
+                    content=hrep.text,
+                    priority=h.priority,
+                    turn_index=h.turn_index,
+                )
+            )
+        effective_req.history_items = safe_history_items
+
         plans: dict[str, ModulePriorityPlan] = compute_priority_plan(effective_req, graph)
 
         created_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -411,6 +454,11 @@ class GlanceSliceCompactor:
             "auto_promotions": auto_promotions,
             "modified_since_parent": modified_since_parent,
             "unresolved_focus_symbols": unresolved_focus_symbols,
+            "security": {
+                "secrets_redacted": total_redactions,
+                "redaction_breakdown": redaction_counts,
+                "blocked_sensitive_files": blocked_sensitive_files,
+            },
         }
 
         # --- Plane B: Render Blueprint Flowchart + Break-Even Gated Sheets ---
@@ -488,7 +536,7 @@ class GlanceSliceCompactor:
         compression_ratio = round(raw_total_tokens / max(1, compacted_total_tokens), 2)
 
         manifest: dict[str, Any] = {
-            "version": "0.2.0",
+            "version": "0.3.0",
             "snapshot_id": snapshot_id,
             "generation": generation,
             "parent_snapshot_id": effective_req.parent_snapshot_id,
@@ -633,6 +681,115 @@ class GlanceSliceCompactor:
             }
         )
         return self.compact(req)
+
+    def auto_compact(
+        self,
+        workspace_root: str | Path,
+        objective: str = "Understand, debug, and edit active repository files",
+        *,
+        provider_profile: str = "auto",
+        parent_snapshot_id: str | None = None,
+        max_sheet_pages: int = 3,
+    ) -> dict[str, Any]:
+        """Zero-config git-aware compaction: auto-elevates modified/untracked files to VERBATIM."""
+        import subprocess
+
+        ws = Path(workspace_root).resolve()
+        modified_rels: set[str] = set()
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(ws), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode == 0:
+                for ln in proc.stdout.splitlines():
+                    if len(ln) >= 4:
+                        fpath = ln[3:].strip().strip('"')
+                        if " -> " in fpath:
+                            fpath = fpath.split(" -> ", 1)[1].strip('"')
+                        modified_rels.add(fpath.replace("\\", "/"))
+        except Exception:
+            pass
+
+        directives: list[FileDirective] = []
+        for p in discover_workspace_files(ws, max_files=60):
+            if is_sensitive_filename(p):
+                continue
+            rel = p.relative_to(ws).as_posix()
+            if rel in modified_rels:
+                directives.append(FileDirective(path=rel, priority=PriorityTier.VERBATIM, reason="Git modified/untracked"))
+            else:
+                directives.append(FileDirective(path=rel, priority=PriorityTier.GLANCE, reason="Auto-discovered workspace file"))
+
+        req = CompactionRequest.from_dict(
+            {
+                "workspace_root": str(ws),
+                "objective": objective,
+                "file_directives": [{"path": d.path, "priority": d.priority.value, "reason": d.reason} for d in directives],
+                "provider_profile": provider_profile,
+                "parent_snapshot_id": parent_snapshot_id,
+                "max_sheet_pages": max_sheet_pages,
+            }
+        )
+        return self.compact(req)
+
+    def compact_transcript(
+        self,
+        workspace_root: str | Path,
+        transcript_path: str | Path,
+        *,
+        objective: str = "",
+        provider_profile: str = "auto",
+        parent_snapshot_id: str | None = None,
+        max_sheet_pages: int = 3,
+    ) -> dict[str, Any]:
+        """Ingest a real Claude Code / Codex JSONL or Markdown transcript with dedup + auto-tiers."""
+        ws = Path(workspace_root).resolve()
+        parsed = ingest_transcript(transcript_path, objective_override=objective)
+        # Filter file_directives to existing workspace-contained non-sensitive files
+        safe_directives: list[dict[str, Any]] = []
+        for fd in parsed.file_directives:
+            try:
+                rel, abs_p = safe_resolve_under_root(ws, fd.path, allow_outside=False)
+                if abs_p.exists() and abs_p.is_file() and not is_sensitive_filename(abs_p):
+                    safe_directives.append({"path": rel, "priority": fd.priority.value, "reason": fd.reason})
+            except PathSecurityError:
+                continue
+
+        req = CompactionRequest.from_dict(
+            {
+                "workspace_root": str(ws),
+                "objective": parsed.inferred_objective,
+                "current_state": f"Ingested {parsed.total_turns} turns ({parsed.deduped_reads} redundant reads deduped) from {Path(transcript_path).name}",
+                "decisions": parsed.decisions,
+                "open_blockers": parsed.open_blockers,
+                "file_directives": safe_directives,
+                "history_items": [
+                    {
+                        "item_id": h.item_id,
+                        "kind": h.kind,
+                        "title": h.title,
+                        "content": h.content,
+                        "priority": h.priority.value,
+                        "turn_index": h.turn_index,
+                    }
+                    for h in parsed.history_items
+                ],
+                "provider_profile": provider_profile,
+                "parent_snapshot_id": parent_snapshot_id,
+                "max_sheet_pages": max_sheet_pages,
+            }
+        )
+        manifest = self.compact(req)
+        manifest["transcript_stats"] = {
+            "source_format": parsed.source_format,
+            "total_turns": parsed.total_turns,
+            "deduped_reads": parsed.deduped_reads,
+        }
+        self.store.save_snapshot(manifest["snapshot_id"], manifest)
+        return manifest
 
 
 def _format_hierarchical_index(

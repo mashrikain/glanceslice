@@ -118,6 +118,10 @@ def _select_verified_sheet_config(
             show_chunk_tint=True,
             render_mode="native",
             provider_profile=provider_profile,
+            rainbow_brackets=True,
+            distinct_digits=True,
+            foveated=True,
+            structured_fold=True,
         )
     if provider_profile == ProviderProfile.OPENAI_PATCH:
         return RenderConfig(
@@ -140,6 +144,10 @@ def _select_verified_sheet_config(
             show_chunk_tint=True,
             render_mode="native",
             provider_profile=provider_profile,
+            rainbow_brackets=True,
+            distinct_digits=True,
+            foveated=True,
+            structured_fold=True,
         )
     if provider_profile == ProviderProfile.CLAUDE_HIGH:
         return RenderConfig(
@@ -162,6 +170,10 @@ def _select_verified_sheet_config(
             show_chunk_tint=True,
             render_mode="native",
             provider_profile=provider_profile,
+            rainbow_brackets=True,
+            distinct_digits=True,
+            foveated=True,
+            structured_fold=True,
         )
     if provider_profile == ProviderProfile.GEMINI:
         # Use crisp 1536x1024 instead of host-downscaled 4K/8K so blind OCR stays razor sharp!
@@ -185,8 +197,12 @@ def _select_verified_sheet_config(
             show_chunk_tint=True,
             render_mode="native",
             provider_profile=provider_profile,
+            rainbow_brackets=True,
+            distinct_digits=True,
+            foveated=True,
+            structured_fold=True,
         )
-    # Claude Standard / AUTO: empirically verified 100.0% exact blind OCR @ 3.79x (5,932t / 1,564it)!
+    # Claude Standard / AUTO: empirically verified 100.0% exact blind OCR @ 5.84x (9,127t / 1,564it)!
     return RenderConfig(
         name=name,
         width=canvas_width,
@@ -207,6 +223,10 @@ def _select_verified_sheet_config(
         show_chunk_tint=True,
         render_mode="native",
         provider_profile=provider_profile,
+        rainbow_brackets=True,
+        distinct_digits=True,
+        foveated=True,
+        structured_fold=True,
     )
 
 
