@@ -47,13 +47,22 @@ from .glyphs import GlyphSafeFontChain
 from .schema import ProviderProfile
 from .tokens import count_text_tokens, estimate_image_tokens
 
+# Subtle VS-Code-style 1px indent guide colors (never solid neon walls covering text!)
 INDENT_BAR_COLORS: tuple[str, ...] = (
-    "#2563EB",  # depth 1: cobalt
-    "#7C3AED",  # depth 2: violet
-    "#059669",  # depth 3: emerald
-    "#D97706",  # depth 4: amber
-    "#DC2626",  # depth 5: crimson
-    "#0891B2",  # depth 6: cyan
+    "#C2D4F0",  # depth 1: soft cobalt
+    "#D7CCF2",  # depth 2: soft violet
+    "#BCE0D2",  # depth 3: soft emerald
+    "#EEDAB8",  # depth 4: soft amber
+    "#F0C7CC",  # depth 5: soft rose
+    "#B8DEE8",  # depth 6: soft cyan
+)
+INDENT_BAR_COLORS_DARK: tuple[str, ...] = (
+    "#25457A",
+    "#3B326B",
+    "#1E4D45",
+    "#574122",
+    "#5C2836",
+    "#1E4759",
 )
 
 THEMES: dict[str, dict[str, str]] = {
@@ -695,10 +704,11 @@ def render_dense_page(
             zebra_toggle = 0
             continue
 
-        bar_step = (cfg.indent_bar_px + 1) * scale
-        indent_px = min(it.indent_levels, 8) * bar_step if cfg.indent_mode == "bars" else 0
-        text_x = x0 + gutter_w + indent_px + (1 * scale if gutter_w == 0 else 2 * scale)
-        avail_w = max(24.0, (x1 - 1 * scale) - text_x)
+        # Subtle 1px indent hairlines spaced 5px apart + 4px clear breathing room before text!
+        bar_step = max(5, (cfg.indent_bar_px + 3)) * scale
+        indent_px = (min(it.indent_levels, 8) * bar_step + (3 * scale if it.indent_levels > 0 else 0)) if cfg.indent_mode == "bars" else 0
+        text_x = x0 + gutter_w + indent_px + (3 * scale if gutter_w == 0 else 4 * scale)
+        avail_w = max(24.0, (x1 - 4 * scale) - text_x)
 
         use_fovea = cfg.foveated and _is_foveated_focus_line(it.text, it.chunk_kind)
         active_fc = fovea_font_chain if use_fovea else font_chain
@@ -718,7 +728,7 @@ def render_dense_page(
                     break
                 x0, top_y, x1, bot_y = col_rects[col_idx]
                 y = float(top_y)
-                text_x = x0 + gutter_w + indent_px + (1 * scale if gutter_w == 0 else 2 * scale)
+                text_x = x0 + gutter_w + indent_px + (3 * scale if gutter_w == 0 else 4 * scale)
 
             base_bg = _chunk_tint(it.chunk_kind, pal, cfg.show_chunk_tint)
             if zebra_toggle % 2 == 1 and cfg.theme in {"light_zebra", "mono_bw", "dark_crisp"}:
@@ -737,23 +747,27 @@ def render_dense_page(
                 if seg_idx == 0 and it.gutter:
                     text_ops.append(("gut", x0 + 1 * scale, y, it.gutter, None, pal["gutter_fg"]))
 
+            # Crisp 1px-only subtle pastel indent guides (never touching text, never neon walls!)
             if cfg.indent_mode == "bars" and it.indent_levels > 0:
-                bx = x0 + gutter_w + 1 * scale
+                bar_pal = INDENT_BAR_COLORS_DARK if cfg.theme == "dark_crisp" else INDENT_BAR_COLORS
+                bx = x0 + gutter_w + 3 * scale
                 for lv in range(min(it.indent_levels, 8)):
-                    bg_ops.append(((bx, y, bx + max(1, cfg.indent_bar_px * scale), y + eff_line_h), INDENT_BAR_COLORS[lv % len(INDENT_BAR_COLORS)]))
+                    bg_ops.append(((bx, y, bx + max(0, scale - 1), y + eff_line_h), bar_pal[lv % len(bar_pal)]))
                     bx += bar_step
 
+            # Tiny 1px continuation marker strictly inside left margin (never overlapping indent guides or text!)
             if seg_idx > 0:
-                bg_ops.append(((x0 + gutter_w, y + eff_line_h * 0.3, x0 + gutter_w + 2 * scale, y + eff_line_h * 0.7), pal["sep_mark"]))
+                mx0 = x0 + gutter_w
+                bg_ops.append(((mx0, y + eff_line_h * 0.3, mx0 + max(1, scale), y + eff_line_h * 0.7), pal["sep_mark"]))
 
             draw_x = text_x
             already_numbered_log = cfg.structured_fold and it.chunk_kind == "log" and it.text.startswith("L") and ":" in it.text[:8]
             if cfg.gutter_mode == "inline" and cfg.draw_sparse_line_marker and not already_numbered_log and seg_idx == 0 and it.chunk_kind in {"code", "log"} and (it.line_no % 25 == 0):
-                tag = f"L{it.line_no} "
+                tag = f"L{it.line_no}"
                 tw = gutter_font_chain.measure(tag)
-                bg_ops.append(((draw_x, y, draw_x + tw - 1, y + eff_line_h), pal["gutter_bg"]))
-                text_ops.append(("gut", draw_x, y, tag, None, pal["pill_bg"]))
-                draw_x += tw
+                bg_ops.append(((draw_x, y + 1 * scale, draw_x + tw + 2 * scale, y + eff_line_h - 1 * scale), pal["gutter_bg"]))
+                text_ops.append(("gut", draw_x + 1 * scale, y, tag, None, pal["pill_bg"]))
+                draw_x += tw + 5 * scale
 
             text_ops.append(("fov" if use_fovea else "txt", draw_x, y, seg_txt, seg_cols, pal["text"]))
             min_x_used = min(min_x_used, x0)
@@ -798,7 +812,7 @@ def render_dense_page(
         hdr_title = f"GLANCESLICE [{cfg.name}] {cfg.width}x{cfg.height} {cfg.font_family} {cfg.font_px}px"
         hdr_font_chain.draw(draw, 4 * scale, max(0, (cfg.header_px * scale - hdr_font_chain.size) // 2), hdr_title, default_color=pal["pill_fg"])
 
-    # Column dividers
+    # Subtle 1px padding adjustment on right margin of column divider so last char never touches line!
     for c_i in range(1, cfg.columns):
         left_x1 = col_rects[c_i - 1][2]
         right_x0 = col_rects[c_i][0]

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .compactor import GlanceSliceCompactor
 from .doctor import run_doctor
+from .exporter import export_static_demo
 from .hooks import (
     format_restore_stdout,
     generate_install_configs,
@@ -83,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
     p_studio = sub.add_parser("studio", help="Launch interactive GlanceSlice Studio blueprint viewer")
     p_studio.add_argument("--port", type=int, default=8765)
 
+    p_exp = sub.add_parser("export-demo", help="Export zero-backend static GitHub Pages demo bundle")
+    p_exp.add_argument("output_dir")
+    p_exp.add_argument("--snapshots", nargs="*", default=None)
+
     sub.add_parser("status", help="List saved snapshots")
     sub.add_parser("mcp", help="Run MCP stdio JSON-RPC 2.0 server")
 
@@ -102,6 +107,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "studio":
         serve_studio(store_root, port=args.port)
+        return 0
+    if args.cmd == "export-demo":
+        print(json.dumps(export_static_demo(store_root, args.output_dir, snapshot_ids=args.snapshots), indent=2))
         return 0
     if args.cmd == "doctor":
         rep = run_doctor(store_root)

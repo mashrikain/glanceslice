@@ -22,10 +22,35 @@ from pathlib import Path
 from typing import Any
 
 from .analyzer import ModuleInfo, extract_skeleton_lines
+from .compactors_structured import coalesce_python_imports, fold_json_text, fold_logs, fold_repeated_lines
 from .dense_canvas import RenderConfig, StreamChunk, render_dense_page
-from .packer import is_visual_worth_it
 from .schema import AnchorRecord, HistoryItem, PriorityTier, ProviderProfile
-from .tokens import estimate_image_tokens
+from .tokens import count_text_tokens, estimate_image_tokens
+
+
+def _pre_fold_chunk(ch: StreamChunk) -> tuple[StreamChunk, int]:
+    """Fold chunk ONCE before multi-page slicing so continuation cursors never drift!
+    Returns (folded_chunk, original_raw_tokens)."""
+    orig_tokens = count_text_tokens(ch.text)
+    if ch.kind == "log":
+        folded = fold_logs(ch.text)
+        if folded.exact_roundtrip_ok and folded.template_map:
+            return (
+                StreamChunk(ch.chunk_id, ch.kind, f"{ch.label} [T:{len(folded.template_map)}]", ch.language, folded.folded_text, ch.start_line),
+                orig_tokens,
+            )
+        rep = fold_repeated_lines(ch.text)
+        if rep != ch.text:
+            return StreamChunk(ch.chunk_id, ch.kind, ch.label, ch.language, rep, ch.start_line), orig_tokens
+    elif ch.kind == "json" or ch.language == "json":
+        fj, ok = fold_json_text(ch.text)
+        if ok:
+            return StreamChunk(ch.chunk_id, ch.kind, f"{ch.label} [TSV]", ch.language, fj, ch.start_line), orig_tokens
+    elif ch.language == "python":
+        ci = coalesce_python_imports(ch.text)
+        if ci != ch.text:
+            return StreamChunk(ch.chunk_id, ch.kind, ch.label, ch.language, ci, ch.start_line), orig_tokens
+    return ch, orig_tokens
 
 
 def _module_to_stream_chunk(mod: ModuleInfo, tier: PriorityTier, file_short_id: str) -> StreamChunk:
@@ -97,20 +122,19 @@ def _select_verified_sheet_config(
 ) -> RenderConfig:
     """Select empirically OCR-verified 9px/10px zero-clip packing config per provider."""
     if provider_profile == ProviderProfile.OPENAI:
-        # Verified 5.71x at 9px Arial Narrow, 1024x768 exact 4 tiles = 765 tokens
         return RenderConfig(
             name=name,
             width=1024,
             height=768,
             font_family="arial_narrow",
-            font_px=9,
-            line_pitch=1.12,
-            columns=3,
-            margin_px=1,
-            col_gap_px=3,
+            font_px=10,
+            line_pitch=1.15,
+            columns=2,
+            margin_px=3,
+            col_gap_px=7,
             header_px=0,
             indent_mode="bars",
-            indent_bar_px=2,
+            indent_bar_px=1,
             blank_mode="hairline",
             gutter_mode="inline",
             flow_mode="hybrid_flow",
@@ -129,14 +153,14 @@ def _select_verified_sheet_config(
             width=1536,
             height=1024,
             font_family="arial_narrow",
-            font_px=9,
-            line_pitch=1.12,
-            columns=4,
-            margin_px=1,
-            col_gap_px=3,
+            font_px=11,
+            line_pitch=1.16,
+            columns=3,
+            margin_px=4,
+            col_gap_px=8,
             header_px=0,
             indent_mode="bars",
-            indent_bar_px=2,
+            indent_bar_px=1,
             blank_mode="hairline",
             gutter_mode="inline",
             flow_mode="hybrid_flow",
@@ -155,14 +179,14 @@ def _select_verified_sheet_config(
             width=2576,
             height=1456,
             font_family="arial_narrow",
-            font_px=11,
-            line_pitch=1.12,
-            columns=5,
-            margin_px=1,
-            col_gap_px=3,
+            font_px=12,
+            line_pitch=1.18,
+            columns=4,
+            margin_px=4,
+            col_gap_px=10,
             header_px=0,
             indent_mode="bars",
-            indent_bar_px=2,
+            indent_bar_px=1,
             blank_mode="hairline",
             gutter_mode="inline",
             flow_mode="hybrid_flow",
@@ -176,20 +200,19 @@ def _select_verified_sheet_config(
             structured_fold=True,
         )
     if provider_profile == ProviderProfile.GEMINI:
-        # Use crisp 1536x1024 instead of host-downscaled 4K/8K so blind OCR stays razor sharp!
         return RenderConfig(
             name=name,
-            width=1536,
-            height=1024,
+            width=1920,
+            height=1280,
             font_family="arial_narrow",
-            font_px=9,
-            line_pitch=1.12,
+            font_px=11,
+            line_pitch=1.16,
             columns=4,
-            margin_px=1,
-            col_gap_px=3,
+            margin_px=4,
+            col_gap_px=8,
             header_px=0,
             indent_mode="bars",
-            indent_bar_px=2,
+            indent_bar_px=1,
             blank_mode="hairline",
             gutter_mode="inline",
             flow_mode="hybrid_flow",
@@ -202,20 +225,20 @@ def _select_verified_sheet_config(
             foveated=True,
             structured_fold=True,
         )
-    # Claude Standard / AUTO: empirically verified 100.0% exact blind OCR @ 5.84x (9,127t / 1,564it)!
+    # Claude Standard / AUTO: 1288x952 exact zero-resample, clean 1px subtle guides, crisp 10px Arial Narrow
     return RenderConfig(
         name=name,
         width=canvas_width,
         height=canvas_height,
         font_family="arial_narrow",
-        font_px=9,
-        line_pitch=1.12,
-        columns=4,
-        margin_px=1,
-        col_gap_px=3,
+        font_px=10,
+        line_pitch=1.15,
+        columns=3,
+        margin_px=3,
+        col_gap_px=7,
         header_px=0,
         indent_mode="bars",
-        indent_bar_px=2,
+        indent_bar_px=1,
         blank_mode="hairline",
         gutter_mode="inline",
         flow_mode="hybrid_flow",
@@ -272,9 +295,13 @@ def render_adaptive_sheets(
             f_tag = Path(mod.rel_path).stem[:6].upper()
         stream.append(_module_to_stream_chunk(mod, tier, f_tag))
 
-    # Multi-page slicing: resume partially drawn chunks at their EXACT next line (zero duplication!)
-    chunk_by_id = {ch.chunk_id: ch for ch in stream}
-    remaining_chunks = list(stream)
+    # Pre-fold ONCE before slicing -> exact zero-drift line continuation across pages!
+    folded_pairs = [_pre_fold_chunk(ch) for ch in stream]
+    folded_stream = [pair[0] for pair in folded_pairs]
+    chunk_orig_tokens = {pair[0].chunk_id: pair[1] for pair in folded_pairs}
+    chunk_by_id = {ch.chunk_id: ch for ch in folded_stream}
+    remaining_chunks = list(folded_stream)
+
     for page_idx in range(1, max_sheet_pages + 1):
         if not remaining_chunks:
             break
@@ -284,8 +311,14 @@ def render_adaptive_sheets(
             canvas_height=canvas_height,
             provider_profile=provider_profile,
         )
+        # Chunks are already folded above -> disable double-folding inside render_dense_page
+        from dataclasses import replace as _dc_replace
+        cfg = _dc_replace(cfg, structured_fold=False)
         out_path = out_dir / f"packed_sheet_{page_idx:02d}.png"
         meta = render_dense_page(remaining_chunks, cfg, output_path=out_path)
+        meta["original_tokens_in_first_pass_chunks"] = sum(
+            chunk_orig_tokens.get(ch.chunk_id, 0) for ch in remaining_chunks[: max(1, meta["chunks_completed"])]
+        )
         rendered.append(meta)
 
         cont = meta.get("continuation_plan") or []

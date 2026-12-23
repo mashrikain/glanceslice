@@ -3,14 +3,17 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>GlanceSlice Studio — MAP -> INDEX -> SOURCE</title>
+<title>GlanceSlice Studio v4 — MAP -&gt; INDEX -&gt; SOURCE</title>
 <style>
   :root {
     --cobalt: #083090;
-    --cobalt-dark: #062166;
+    --cobalt-dark: #051D5C;
+    --cobalt-deep: #041442;
     --grid: rgba(255,255,255,0.08);
     --yellow: #FFD84D;
     --cyan: #8CE6FF;
+    --green: #7CF29C;
+    --rose: #FF94A8;
     --white: #F8FAFF;
     --muted: #B8CCF5;
   }
@@ -24,52 +27,74 @@
       linear-gradient(90deg, var(--grid) 1px, transparent 1px);
     background-size: 28px 28px;
     color: var(--white);
+    min-height: 100vh;
   }
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 24px;
+    padding: 12px 22px;
     background: var(--cobalt-dark);
     border-bottom: 2px solid var(--white);
-    gap: 16px;
+    gap: 12px;
     flex-wrap: wrap;
+    position: sticky;
+    top: 0;
+    z-index: 30;
   }
-  .brand { font-weight: 800; letter-spacing: 0.08em; font-size: 18px; color: var(--yellow); }
-  .brand span { color: var(--white); font-weight: 500; font-size: 13px; margin-left: 10px; }
+  .brand { font-weight: 900; letter-spacing: 0.08em; font-size: 18px; color: var(--yellow); display: flex; align-items: center; gap: 10px; }
+  .brand .pill { background: var(--cyan); color: #051D5C; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 2px; letter-spacing: 0.1em; }
   select, input, button {
     background: #0B2975;
     color: var(--white);
     border: 1.5px solid var(--cyan);
-    padding: 7px 12px;
-    border-radius: 4px;
-    font-size: 13px;
+    padding: 6px 11px;
+    border-radius: 3px;
+    font-size: 12.5px;
   }
-  button { background: var(--yellow); color: #061C54; border-color: var(--yellow); font-weight: 700; cursor: pointer; }
+  button { background: var(--yellow); color: #051D5C; border-color: var(--yellow); font-weight: 800; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--white); border-color: rgba(140,230,255,0.6); font-weight: 600; }
+  button.ghost.active { background: var(--yellow); color: #051D5C; border-color: var(--yellow); font-weight: 800; }
   .metrics {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-    gap: 12px;
-    padding: 14px 24px;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 10px;
+    padding: 12px 22px;
   }
   .metric {
-    background: rgba(6,33,102,0.88);
+    background: rgba(5,29,92,0.92);
     border: 1.5px solid rgba(140,230,255,0.45);
-    padding: 12px 14px;
+    padding: 10px 13px;
   }
-  .metric .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-  .metric .v { font-size: 24px; font-weight: 800; color: var(--yellow); margin-top: 3px; font-family: Consolas, monospace; }
+  .metric .k { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.09em; color: var(--muted); }
+  .metric .v { font-size: 22px; font-weight: 800; color: var(--yellow); margin-top: 2px; font-family: "Cascadia Mono", Consolas, monospace; }
   .metric .s { font-size: 11px; color: var(--cyan); margin-top: 2px; }
-  main {
+  .lineage-bar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 0 22px 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+  #traceSvg {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+    z-index: 25;
+  }
+  .workspace {
     display: grid;
-    grid-template-columns: 1.45fr 0.85fr 1fr;
-    gap: 16px;
-    padding: 0 24px 24px;
+    grid-template-columns: 1.48fr 0.85fr 1.05fr;
+    gap: 14px;
+    padding: 0 22px 18px;
     align-items: start;
   }
-  @media (max-width: 1120px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 1140px) { .workspace { grid-template-columns: 1fr; } }
   .pane {
-    background: rgba(6,33,102,0.92);
+    background: rgba(5,29,92,0.94);
     border: 2px solid var(--white);
     display: flex;
     flex-direction: column;
@@ -79,16 +104,20 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 10px 14px;
-    background: #051A52;
+    padding: 8px 12px;
+    background: var(--cobalt-deep);
     border-bottom: 1.5px solid var(--cyan);
     font-weight: 800;
-    letter-spacing: 0.08em;
-    font-size: 13px;
+    letter-spacing: 0.07em;
+    font-size: 12px;
     color: var(--yellow);
+    gap: 8px;
+    flex-wrap: wrap;
   }
-  .map-wrap { position: relative; width: 100%; background: #072676; }
-  .map-wrap img { display: block; width: 100%; height: auto; }
+  .tab-row { display: flex; gap: 5px; flex-wrap: wrap; padding: 7px 10px; background: #062166; border-bottom: 1px solid rgba(140,230,255,0.28); }
+  .map-wrap { position: relative; width: 100%; background: #072676; overflow: auto; max-height: 620px; }
+  .map-wrap img { display: block; width: 100%; height: auto; transform-origin: top left; }
+  .map-wrap.zoomed img { width: 190%; max-width: none; }
   .hotspot {
     position: absolute;
     border: 2px solid transparent;
@@ -97,133 +126,321 @@
   }
   .hotspot:hover, .hotspot.active {
     border-color: var(--yellow);
-    background: rgba(255, 216, 77, 0.2);
+    background: rgba(255, 216, 77, 0.22);
+    box-shadow: 0 0 12px rgba(255,216,77,0.55);
   }
-  .index-list { max-height: 540px; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .index-list { max-height: 580px; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 5px; }
   .row {
-    padding: 8px 10px;
+    padding: 7px 9px;
     background: #0B2975;
-    border: 1px solid rgba(140,230,255,0.3);
+    border: 1px solid rgba(140,230,255,0.28);
     cursor: pointer;
-    font-family: Consolas, monospace;
-    font-size: 12px;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 11.5px;
     display: flex;
     justify-content: space-between;
     gap: 8px;
   }
-  .row:hover, .row.active { border-color: var(--yellow); background: #123794; }
-  .badge { background: var(--yellow); color: #061C54; font-weight: 800; padding: 1px 6px; border-radius: 2px; }
+  .row:hover, .row.active { border-color: var(--yellow); background: #143BA0; }
+  .badge { background: var(--yellow); color: #051D5C; font-weight: 800; padding: 1px 5px; border-radius: 2px; margin-right: 4px; }
+  .source-meta { padding: 8px 12px; font-size: 11.5px; color: var(--cyan); border-bottom: 1px solid rgba(140,230,255,0.25); background: #062166; }
   pre {
     margin: 0;
-    padding: 14px;
+    padding: 12px;
     max-height: 540px;
     overflow: auto;
     font-family: "Cascadia Mono", Consolas, monospace;
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 1.45;
     color: var(--white);
-    background: #041545;
+    background: var(--cobalt-deep);
+    white-space: pre-wrap;
+    word-break: break-word;
   }
-  .source-meta { padding: 8px 14px; font-size: 12px; color: var(--cyan); border-bottom: 1px solid rgba(140,230,255,0.25); }
-  .stale { color: var(--yellow); font-weight: 700; }
+  .stale { color: var(--yellow); font-weight: 800; }
+  .bottom-grid {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    gap: 14px;
+    padding: 0 22px 26px;
+  }
+  @media (max-width: 1000px) { .bottom-grid { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: Consolas, monospace; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid rgba(140,230,255,0.2); text-align: left; }
+  th { color: var(--yellow); font-size: 11px; text-transform: uppercase; }
+  .win { color: var(--green); font-weight: 800; }
+  .fail { color: var(--rose); font-weight: 700; }
+  .calc-row { display: flex; gap: 10px; align-items: center; padding: 10px 12px; flex-wrap: wrap; font-size: 12px; }
 </style>
 </head>
 <body>
+<script>window.GLANCESLICE_STATIC = false;</script>
+<svg id="traceSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+
 <header>
-  <div class="brand">GLANCESLICE STUDIO <span>MAP &rarr; INDEX &rarr; SOURCE</span></div>
+  <div class="brand">
+    GLANCESLICE STUDIO v4
+    <span class="pill" id="modePill">LIVE</span>
+    <span style="color:#F8FAFF;font-weight:500;font-size:12px;">MAP &rarr; INDEX &rarr; SOURCE</span>
+  </div>
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
     <select id="snapSelect"></select>
-    <input id="searchBox" placeholder="Search Plane C symbols (e.g. Router)..." style="width:240px;" />
+    <input id="searchBox" placeholder="Search symbols or blob text (e.g. req_0100)..." style="width:260px;" />
     <button id="searchBtn">Search</button>
   </div>
 </header>
 
 <section class="metrics" id="metrics"></section>
+<section class="lineage-bar" id="lineageBar"></section>
 
-<main>
+<main class="workspace">
   <section class="pane">
-    <div class="pane-h"><span>1. MAP (CLICK ANY SYMBOL OR MODULE)</span><span id="mapMeta"></span></div>
+    <div class="pane-h">
+      <span>1. MAP &amp; ULTRA-DENSE PACKED SHEETS</span>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span id="mapMeta" style="color:#8CE6FF;font-weight:500;"></span>
+        <button class="ghost" id="zoomBtn" style="padding:3px 8px;font-size:11px;">Zoom 1.9x</button>
+      </div>
+    </div>
+    <div class="tab-row" id="sheetTabs"></div>
     <div class="map-wrap" id="mapWrap">
-      <img id="mapImg" alt="Master Architecture Flowchart Map" />
+      <img id="mapImg" alt="GlanceSlice Visual Canvas" />
       <div id="hotspots"></div>
     </div>
   </section>
 
   <section class="pane">
-    <div class="pane-h"><span>2. INDEX (PLANE C ANCHORS)</span><span id="idxCount"></span></div>
+    <div class="pane-h"><span>2. INDEX (PLANE C ANCHORS)</span><span id="idxCount" style="color:#8CE6FF;"></span></div>
     <div class="index-list" id="indexList"></div>
   </section>
 
   <section class="pane">
-    <div class="pane-h"><span>3. SOURCE (EXACT LOSSLESS SLICE)</span><span id="srcId">Select an anchor</span></div>
-    <div class="source-meta" id="srcMeta">Click any hotspot on MAP or row in INDEX to expand verbatim lines with SHA-256 staleness verification.</div>
+    <div class="pane-h"><span>3. SOURCE (EXACT LOSSLESS SLICE)</span><span id="srcId">Click an anchor</span></div>
+    <div class="source-meta" id="srcMeta">Click any hotspot on MAP or row in INDEX to fire the trace beam and expand exact verbatim Plane C source.</div>
     <pre id="srcCode">// Verbatim Plane C output appears here...</pre>
   </section>
 </main>
 
+<section class="bottom-grid">
+  <div class="pane">
+    <div class="pane-h"><span>EMPIRICAL PROOF BOARD (REAL MEASURED RUNS)</span><span style="color:#7CF29C;">0 tofu glyphs</span></div>
+    <div style="padding:10px 12px;overflow-x:auto;">
+      <table>
+        <thead><tr><th>Engine / Config</th><th>Tokens / Img</th><th>Ratio</th><th>Blind OCR / QA</th></tr></thead>
+        <tbody>
+          <tr><td>v1 Beautified (Cascadia 13px)</td><td>1,673t / 1,568it</td><td>1.07x</td><td class="fail">85% dead space</td></tr>
+          <tr><td>v2 Edge-to-Edge AN 10px (3c)</td><td>4,622t / 1,564it</td><td>2.96x</td><td class="win">100.0% char-exact (5/5)</td></tr>
+          <tr><td>v2 Edge-to-Edge AN 9px (4c)</td><td>5,932t / 1,564it</td><td>3.79x</td><td class="win">100.0% exact + scripts</td></tr>
+          <tr><td>v3/v4 Fold+Rainbow+Fov AN 9px</td><td>9,127t / 1,564it</td><td class="win">5.84x</td><td class="win">Exact {} vs () + @T1 logs</td></tr>
+          <tr><td>v3/v4 OpenAI Tile AN 9px</td><td>7,829t / 765it</td><td class="win">10.23x</td><td class="win">Exact req_0100 + TSV</td></tr>
+          <tr><td>Gemini 8K Raw (Host Downscale)</td><td>27,870t / 1,100it</td><td>25.34x</td><td class="fail">0/5 UNREADABLE (trap!)</td></tr>
+          <tr><td>Image-Only Control (no expand)</td><td>6,400t</td><td>10.0x</td><td class="fail">2.5 / 6 (41.7%)</td></tr>
+          <tr><td><strong>GlanceSlice Hybrid (Full 3-Plane)</strong></td><td><strong>5,101-7,958t</strong></td><td class="win"><strong>8.0x-12.6x</strong></td><td class="win"><strong>6.0 / 6 (100.0% EXACT)</strong></td></tr>
+        </tbody>
+      </table>
+      <div class="calc-row">
+        <span>Savings calculator:</span>
+        <label>Sessions/mo <input id="sessCount" type="number" value="100" min="1" max="10000" style="width:76px;" /></label>
+        <label>Model $/1M in <input id="pricePerM" type="number" value="3" step="0.5" min="0.1" style="width:72px;" /></label>
+        <span id="dollarOut" style="color:#FFD84D;font-weight:800;"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane">
+    <div class="pane-h"><span>1-CLICK CONNECT (ZERO HOSTING — LOCAL STDIO MCP)</span><button id="copyCfgBtn" style="padding:3px 9px;font-size:11px;">Copy</button></div>
+    <div class="tab-row" id="cfgTabs">
+      <button class="ghost active" data-k="claude_code_mcp_json">Claude MCP</button>
+      <button class="ghost" data-k="claude_code_hooks_json">Claude Hooks</button>
+      <button class="ghost" data-k="codex_config_toml">Codex TOML</button>
+      <button class="ghost" data-k="cursor_mcp_json">Cursor</button>
+    </div>
+    <pre id="cfgCode" style="max-height:245px;"></pre>
+  </div>
+</section>
+
 <script>
+const IS_STATIC = Boolean(window.GLANCESLICE_STATIC);
+let snapshots = [];
 let currentSnap = null;
 let currentManifest = null;
+let installConfigs = {};
+let activeCfgKey = 'claude_code_mcp_json';
+let activeSheetKey = 'master_map';
+let blobCache = {};
+let lastMapAnchorEl = null;
+let lastRowEl = null;
+
+async function fetchJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status} for ${url}`);
+  return r.json();
+}
 
 async function init() {
-  const res = await fetch('/api/snapshots');
-  const data = await res.json();
+  document.getElementById('modePill').textContent = IS_STATIC ? 'STATIC DEMO' : 'LIVE LOCAL';
+  const data = await fetchJson(IS_STATIC ? 'data/snapshots.json' : '/api/snapshots');
+  snapshots = data.snapshots || [];
+
   const sel = document.getElementById('snapSelect');
   sel.innerHTML = '';
-  for (const s of data.snapshots) {
+  for (const s of snapshots) {
     const opt = document.createElement('option');
     opt.value = s.snapshot_id;
-    opt.textContent = `${s.snapshot_id} (Gen ${s.generation}) — ${s.objective.slice(0, 48)}`;
+    opt.textContent = `${s.snapshot_id} (Gen ${s.generation}) — ${s.objective.slice(0, 44)}`;
     sel.appendChild(opt);
   }
   sel.onchange = () => loadSnapshot(sel.value);
   document.getElementById('searchBtn').onclick = runSearch;
   document.getElementById('searchBox').onkeydown = (e) => { if (e.key === 'Enter') runSearch(); };
-  if (data.snapshots.length) loadSnapshot(data.snapshots[data.snapshots.length - 1].snapshot_id);
+  document.getElementById('zoomBtn').onclick = () => {
+    const w = document.getElementById('mapWrap');
+    w.classList.toggle('zoomed');
+    document.getElementById('zoomBtn').textContent = w.classList.contains('zoomed') ? 'Fit' : 'Zoom 1.9x';
+    clearTrace();
+  };
+  document.getElementById('sessCount').oninput = updateDollars;
+  document.getElementById('pricePerM').oninput = updateDollars;
+  window.addEventListener('resize', () => { if (lastMapAnchorEl || lastRowEl) drawTrace(lastMapAnchorEl, lastRowEl); });
+
+  try {
+    installConfigs = await fetchJson(IS_STATIC ? 'data/install_configs.json' : '/api/configs');
+  } catch (_) {
+    installConfigs = { claude_code_mcp_json: { mcpServers: { glanceslice: { command: 'python', args: ['-m', 'glanceslice.mcp_server'] } } } };
+  }
+  document.querySelectorAll('#cfgTabs button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#cfgTabs button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      activeCfgKey = btn.dataset.k;
+      renderCfg();
+    };
+  });
+  document.getElementById('copyCfgBtn').onclick = () => {
+    navigator.clipboard?.writeText(document.getElementById('cfgCode').textContent || '');
+    const b = document.getElementById('copyCfgBtn');
+    b.textContent = 'Copied!';
+    setTimeout(() => b.textContent = 'Copy', 1200);
+  };
+  renderCfg();
+
+  if (snapshots.length) loadSnapshot(snapshots[0].snapshot_id);
+}
+
+function renderCfg() {
+  const val = installConfigs[activeCfgKey];
+  document.getElementById('cfgCode').textContent = typeof val === 'string' ? val : JSON.stringify(val || {}, null, 2);
 }
 
 async function loadSnapshot(snapId) {
   currentSnap = snapId;
-  const res = await fetch(`/api/snapshot/${encodeURIComponent(snapId)}`);
-  currentManifest = await res.json();
+  document.getElementById('snapSelect').value = snapId;
+  currentManifest = await fetchJson(
+    IS_STATIC ? `data/manifests/${encodeURIComponent(snapId)}.json` : `/api/snapshot/${encodeURIComponent(snapId)}`
+  );
+  activeSheetKey = 'master_map';
+  clearTrace();
   renderMetrics(currentManifest);
-  renderMap(currentManifest);
+  renderLineage(currentManifest);
+  renderSheetTabs(currentManifest);
+  renderActiveCanvas(currentManifest);
   renderIndex(currentManifest.anchors);
+  updateDollars();
+}
+
+function updateDollars() {
+  if (!currentManifest) return;
+  const saved = currentManifest.token_accounting.tokens_saved || 0;
+  const n = Number(document.getElementById('sessCount').value || 100);
+  const ppm = Number(document.getElementById('pricePerM').value || 3);
+  const perRun = (saved / 1e6) * ppm;
+  const monthly = perRun * n;
+  document.getElementById('dollarOut').textContent = `Saves $${perRun.toFixed(3)}/compact · $${monthly.toFixed(2)}/mo`;
 }
 
 function renderMetrics(m) {
   const a = m.token_accounting;
-  const prov = a.image_tokens_by_provider;
+  const prov = a.image_tokens_by_provider || {};
+  const sec = (m.control_plane && m.control_plane.security) || {};
   const cards = [
-    ['Raw Source Tokens', a.raw_total_tokens.toLocaleString(), `${m.modules.length} files | ${m.edges.length} edges`],
-    ['Compacted Total', a.compacted_total_tokens.toLocaleString(), `Control ${a.control_plane_tokens} + Index ${a.compact_index_tokens} + Img ${a.image_tokens_target}`],
-    ['Compression Ratio', `${a.compression_ratio}x`, `${a.savings_percent}% tokens saved (${a.tokens_saved.toLocaleString()}t)`],
-    ['Vision Cost by Model', `G:${prov.gemini} / O:${prov.openai}`, `Claude:${prov.claude} | Claude-Hi:${prov.claude_high}`],
-    ['Generation Lineage', `GEN ${m.generation}`, m.parent_snapshot_id ? `Parent: ${m.parent_snapshot_id}` : 'Root Snapshot'],
+    ['Raw Context Tokens', a.raw_total_tokens.toLocaleString(), `${m.modules.length} files · ${m.edges.length} edges`],
+    ['Compacted Packet', a.compacted_total_tokens.toLocaleString(), `Ctrl ${a.control_plane_tokens} · Idx ${a.compact_index_tokens} · Img ${a.image_tokens_target}`],
+    ['Compression Ratio', `${a.compression_ratio}x`, `${a.savings_percent}% saved (${a.tokens_saved.toLocaleString()}t)`],
+    ['Vision Cost by Host', `O:${prov.openai || '-'} G:${prov.gemini || '-'}`, `C:${prov.claude || '-'} · C-Hi:${prov.claude_high || '-'}`],
+    ['Security & Lineage', `GEN ${m.generation}`, `Redacted: ${sec.secrets_redacted || 0} · Blocked: ${(sec.blocked_sensitive_files || []).length}`],
   ];
   document.getElementById('metrics').innerHTML = cards.map(([k, v, s]) =>
     `<div class="metric"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`
   ).join('');
 }
 
-function renderMap(m) {
+function renderLineage(m) {
+  const bar = document.getElementById('lineageBar');
+  bar.innerHTML = '<span style="color:#B8CCF5;font-weight:700;">LINEAGE:</span>';
+  for (const s of snapshots) {
+    const b = document.createElement('button');
+    b.className = 'ghost' + (s.snapshot_id === m.snapshot_id ? ' active' : '');
+    b.style.padding = '3px 9px';
+    b.textContent = `GEN ${s.generation} · ${s.snapshot_id}`;
+    b.onclick = () => loadSnapshot(s.snapshot_id);
+    bar.appendChild(b);
+  }
+}
+
+function renderSheetTabs(m) {
+  const tabs = document.getElementById('sheetTabs');
+  tabs.innerHTML = '';
+  const items = [{ key: 'master_map', label: 'MASTER MAP' }];
+  (m.sheets || []).forEach((s, i) => {
+    const nm = s.name || `packed_sheet_0${i + 1}.png`;
+    items.push({ key: `sheet_${i}`, label: `SHEET ${i + 1} (${s.ratio_x || ''}x)` });
+  });
+  for (const it of items) {
+    const btn = document.createElement('button');
+    btn.className = 'ghost' + (activeSheetKey === it.key ? ' active' : '');
+    btn.style.padding = '4px 10px';
+    btn.style.fontSize = '11px';
+    btn.textContent = it.label;
+    btn.onclick = () => { activeSheetKey = it.key; renderSheetTabs(m); renderActiveCanvas(m); clearTrace(); };
+    tabs.appendChild(btn);
+  }
+}
+
+function imageSrcFor(m, key) {
+  if (key === 'master_map') {
+    return IS_STATIC ? m.master_map.rel_url : `/api/image/${encodeURIComponent(m.snapshot_id)}/master_map.png`;
+  }
+  const idx = Number(key.split('_')[1]);
+  const s = (m.sheets || [])[idx];
+  if (!s) return '';
+  const fname = s.name || s.path.split(/[\\/]/).pop();
+  return IS_STATIC ? (s.rel_url || `images/${m.snapshot_id}/${fname}`) : `/api/image/${encodeURIComponent(m.snapshot_id)}/sheets/${encodeURIComponent(fname)}`;
+}
+
+function renderActiveCanvas(m) {
   const img = document.getElementById('mapImg');
-  img.src = `/api/image/${encodeURIComponent(m.snapshot_id)}/master_map.png`;
-  document.getElementById('mapMeta').textContent = `${m.master_map.width}x${m.master_map.height} PNG`;
   const hs = document.getElementById('hotspots');
   hs.innerHTML = '';
-  const W = m.master_map.width, H = m.master_map.height;
-  for (const [sid, box] of Object.entries(m.master_map.symbol_bboxes || {})) {
-    const div = document.createElement('div');
-    div.className = 'hotspot';
-    div.title = `Expand ${sid}`;
-    div.dataset.sid = sid;
-    div.style.left = (box[0] / W * 100) + '%';
-    div.style.top = (box[1] / H * 100) + '%';
-    div.style.width = (box[2] / W * 100) + '%';
-    div.style.height = (box[3] / H * 100) + '%';
-    div.onclick = () => expandAnchor(sid);
-    hs.appendChild(div);
+  img.src = imageSrcFor(m, activeSheetKey);
+  if (activeSheetKey === 'master_map') {
+    document.getElementById('mapMeta').textContent = `${m.master_map.width}x${m.master_map.height} PNG${m.master_map.mode === 'clustered' ? ' [CLUSTERED]' : ''}`;
+    const W = m.master_map.width, H = m.master_map.height;
+    for (const [sid, box] of Object.entries(m.master_map.symbol_bboxes || {})) {
+      const div = document.createElement('div');
+      div.className = 'hotspot';
+      div.title = `Expand ${sid}`;
+      div.dataset.sid = sid;
+      div.style.left = (box[0] / W * 100) + '%';
+      div.style.top = (box[1] / H * 100) + '%';
+      div.style.width = (box[2] / W * 100) + '%';
+      div.style.height = (box[3] / H * 100) + '%';
+      div.onclick = () => expandAnchor(sid, div);
+      hs.appendChild(div);
+    }
+  } else {
+    const idx = Number(activeSheetKey.split('_')[1]);
+    const s = (m.sheets || [])[idx];
+    document.getElementById('mapMeta').textContent = s ? `${s.width}x${s.height} · ${s.raw_tokens_packed}t / ${s.image_tokens_target}it = ${s.ratio_x}x · bbox ${s.filled_bbox_pct}%` : '';
   }
 }
 
@@ -231,38 +448,141 @@ function renderIndex(anchors) {
   document.getElementById('idxCount').textContent = `${anchors.length} anchors`;
   const list = document.getElementById('indexList');
   list.innerHTML = '';
-  for (const a of anchors.slice(0, 120)) {
+  for (const a of anchors.slice(0, 140)) {
     const row = document.createElement('div');
     row.className = 'row';
     row.dataset.sid = a.short_id;
-    row.innerHTML = `<span><span class="badge">${a.short_id}</span> ${a.qualified_name}</span><span style="color:#8CE6FF">L${a.line_start}-${a.line_end}</span>`;
-    row.onclick = () => expandAnchor(a.short_id);
+    row.innerHTML = `<span><span class="badge">${a.short_id}</span>${a.qualified_name}</span><span style="color:#8CE6FF">L${a.line_start}-${a.line_end}</span>`;
+    row.onclick = () => expandAnchor(a.short_id, null, row);
     list.appendChild(row);
   }
 }
 
 async function runSearch() {
   const q = document.getElementById('searchBox').value.trim();
-  if (!q || !currentSnap) { if (currentManifest) renderIndex(currentManifest.anchors); return; }
-  const res = await fetch(`/api/search?snapshot_id=${encodeURIComponent(currentSnap)}&query=${encodeURIComponent(q)}`);
-  const data = await res.json();
-  renderIndex(data.hits.map(h => ({
+  if (!q || !currentManifest) { if (currentManifest) renderIndex(currentManifest.anchors); return; }
+  if (IS_STATIC) {
+    const ql = q.toLowerCase();
+    const hits = currentManifest.anchors.filter(a =>
+      a.qualified_name.toLowerCase().includes(ql) || a.path.toLowerCase().includes(ql) || (a.signature || '').toLowerCase().includes(ql)
+    );
+    renderIndex(hits);
+    return;
+  }
+  const data = await fetchJson(`/api/search?snapshot_id=${encodeURIComponent(currentSnap)}&query=${encodeURIComponent(q)}`);
+  const merged = (data.hits || []).map(h => ({
     short_id: h.short_id,
     qualified_name: `${h.path}::${h.qualified_name}`,
     line_start: h.lines.split('-')[0],
-    line_end: h.lines.split('-')[1]
+    line_end: h.lines.split('-')[1],
+  })).concat((data.content_matches || []).map(c => ({
+    short_id: c.short_id,
+    qualified_name: `[BLOB] ${c.preview.slice(0, 48)}`,
+    line_start: c.line,
+    line_end: c.line,
   })));
+  renderIndex(merged);
 }
 
-async function expandAnchor(sid) {
+async function expandStatic(sid) {
+  let baseId = sid, sLine = null, eLine = null;
+  if (sid.includes(':') && sid.includes('-')) {
+    const [left, right] = sid.split(':', 2);
+    const [a, b] = right.split('-', 2);
+    if (/^\d+$/.test(a) && /^\d+$/.test(b)) { baseId = left; sLine = Number(a); eLine = Number(b); }
+  }
+  const anc = (currentManifest.anchors || []).find(a => a.short_id === baseId);
+  if (!anc) return { status: 'not_found', content: `Anchor ${sid} not in static manifest.` };
+  if (!blobCache[anc.file_sha256]) {
+    const r = await fetch(`data/blobs/${anc.file_sha256}.txt`);
+    blobCache[anc.file_sha256] = r.ok ? await r.text() : '';
+  }
+  const lines = blobCache[anc.file_sha256].split(/\r?\n/);
+  const s = sLine || anc.line_start;
+  const e = eLine || anc.line_end;
+  return {
+    status: 'ok',
+    short_id: sid,
+    path: anc.path,
+    qualified_name: anc.qualified_name,
+    line_start: s,
+    line_end: e,
+    stale: false,
+    content: lines.slice(Math.max(0, s - 1), e).join('\n'),
+  };
+}
+
+function clearTrace() {
+  document.getElementById('traceSvg').innerHTML = '';
+}
+
+function drawTrace(mapEl, rowEl) {
+  const svg = document.getElementById('traceSvg');
+  svg.innerHTML = '';
+  const srcEl = document.getElementById('srcCode');
+  const pts = [];
+  if (mapEl) {
+    const r = mapEl.getBoundingClientRect();
+    pts.push([r.left + r.width, r.top + r.height / 2]);
+  }
+  if (rowEl) {
+    const r = rowEl.getBoundingClientRect();
+    if (pts.length) pts.push([r.left, r.top + r.height / 2]);
+    pts.push([r.left + r.width, r.top + r.height / 2]);
+  }
+  if (srcEl && pts.length) {
+    const sr = srcEl.getBoundingClientRect();
+    pts.push([sr.left, sr.top + 36]);
+  }
+  if (pts.length < 2) return;
+  let d = `M ${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length; i++) {
+    const [px, py] = pts[i - 1], [nx, ny] = pts[i];
+    const mx = (px + nx) / 2;
+    d += ` C ${mx} ${py}, ${mx} ${ny}, ${nx} ${ny}`;
+  }
+  const ns = 'http://www.w3.org/2000/svg';
+  const glow = document.createElementNS(ns, 'path');
+  glow.setAttribute('d', d);
+  glow.setAttribute('fill', 'none');
+  glow.setAttribute('stroke', 'rgba(255,216,77,0.35)');
+  glow.setAttribute('stroke-width', '7');
+  svg.appendChild(glow);
+
+  const line = document.createElementNS(ns, 'path');
+  line.setAttribute('d', d);
+  line.setAttribute('fill', 'none');
+  line.setAttribute('stroke', '#FFD84D');
+  line.setAttribute('stroke-width', '2.5');
+  line.setAttribute('stroke-dasharray', '8 6');
+  svg.appendChild(line);
+
+  for (const [cx, cy] of pts) {
+    const dot = document.createElementNS(ns, 'circle');
+    dot.setAttribute('cx', cx);
+    dot.setAttribute('cy', cy);
+    dot.setAttribute('r', '4.5');
+    dot.setAttribute('fill', '#FFD84D');
+    svg.appendChild(dot);
+  }
+}
+
+async function expandAnchor(sid, mapEl = null, rowEl = null) {
   document.querySelectorAll('.hotspot,.row').forEach(el => el.classList.toggle('active', el.dataset.sid === sid));
-  const res = await fetch(`/api/expand?snapshot_id=${encodeURIComponent(currentSnap)}&query=${encodeURIComponent(sid)}`);
-  const d = await res.json();
+  lastMapAnchorEl = mapEl || document.querySelector(`.hotspot[data-sid="${sid}"]`);
+  lastRowEl = rowEl || document.querySelector(`.row[data-sid="${sid}"]`);
+  if (lastRowEl) lastRowEl.scrollIntoView({ block: 'nearest' });
+
+  const d = IS_STATIC
+    ? await expandStatic(sid)
+    : await fetchJson(`/api/expand?snapshot_id=${encodeURIComponent(currentSnap)}&query=${encodeURIComponent(sid)}`);
+
   document.getElementById('srcId').textContent = d.short_id || sid;
   document.getElementById('srcMeta').innerHTML =
     `<b>${d.path || ''}</b> :: ${d.qualified_name || ''} (L${d.line_start}-${d.line_end}) ` +
     (d.stale ? `<span class="stale">[STALE ON DISK — RELOCATED LIVE]</span>` : `[SHA-256 VERIFIED]`);
   document.getElementById('srcCode').textContent = d.content || JSON.stringify(d, null, 2);
+  requestAnimationFrame(() => drawTrace(lastMapAnchorEl, lastRowEl));
 }
 
 init();

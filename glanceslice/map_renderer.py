@@ -191,7 +191,7 @@ def render_master_flowchart(
     obj = _truncate(str(control_plane.get("objective", "")), int(128 * scale))
     draw.text((pad + int(16 * scale), int(56 * scale)), f"OBJECTIVE: {obj}", fill=TEXT_WHITE, font=f_sub)
 
-    # Legend with vector symbols (zero missing glyphs)
+    # Legend with vector symbols (zero missing glyphs) + Security redaction badge
     legend_y = int(84 * scale)
     lx = pad + int(16 * scale)
     for col, lbl in (
@@ -210,6 +210,13 @@ def render_master_flowchart(
         draw.polygon([(lx + int(22 * scale), y_mid), (lx + int(15 * scale), y_mid - 4), (lx + int(15 * scale), y_mid + 4)], fill=col)
         draw.text((lx + int(27 * scale), legend_y), lbl, fill=TEXT_MUTED, font=f_small)
         lx += int((len(lbl) * 6.8 + 42) * scale)
+
+    sec = control_plane.get("security") or {}
+    if sec.get("secrets_redacted") or sec.get("blocked_sensitive_files"):
+        s_txt = f"SEC: {sec.get('secrets_redacted', 0)} redacted | {len(sec.get('blocked_sensitive_files', []))} blocked"
+        sw = int(len(s_txt) * 6.4 * scale) + int(14 * scale)
+        draw.rectangle([width - pad - sw - int(10 * scale), int(26 * scale), width - pad - int(10 * scale), int(48 * scale)], fill="#7F1D1D", outline="#FCA5A5", width=1)
+        draw.text((width - pad - sw - int(4 * scale), int(30 * scale)), s_txt, fill="#FEF2F2", font=f_small)
 
     # Bottom Control & Timeline Strip
     footer_h = int(126 * scale)
@@ -257,6 +264,82 @@ def render_master_flowchart(
     graph_y0 = int(16 * scale) + banner_h + int(18 * scale)
     graph_y1 = footer_y0 - int(16 * scale)
     graph_h = max(200, graph_y1 - graph_y0)
+
+    # Smart Large-Repo Directory Clustering (>18 active modules): never silently drop files!
+    if len(active_rels) > 18:
+        clusters: dict[str, list[str]] = defaultdict(list)
+        for r in active_rels:
+            grp = r.split("/", 1)[0] if "/" in r else "(root)"
+            clusters[grp].append(r)
+        grp_names = sorted(clusters, key=lambda g: (-max(plans[r].score for r in clusters[g]), g))
+        cols_c = min(4, max(2, int(math.ceil(math.sqrt(len(grp_names))))))
+        rows_c = int(math.ceil(len(grp_names) / cols_c))
+        gap_x, gap_y = int(28 * scale), int(22 * scale)
+        cw = int((width - 2 * pad - (cols_c - 1) * gap_x) / cols_c)
+        ch = max(int(110 * scale), int((graph_h - (rows_c - 1) * gap_y) / max(1, rows_c)))
+        c_boxes: dict[str, tuple[int, int, int, int]] = {}
+        module_bboxes_out: dict[str, list[int]] = {}
+        symbol_boxes: dict[str, list[int]] = {}
+        file_anchor_by_rel = {a.path: a for a in anchors if a.kind == "file"}
+
+        for idx_g, gname in enumerate(grp_names):
+            cc = idx_g % cols_c
+            rr = idx_g // cols_c
+            x0 = pad + cc * (cw + gap_x)
+            y0 = graph_y0 + rr * (ch + gap_y)
+            c_boxes[gname] = (x0, y0, x0 + cw, y0 + ch)
+
+        # Bundled cross-cluster edges with count labels
+        bundle_counts: dict[tuple[str, str], int] = defaultdict(int)
+        for e in graph.edges:
+            if e.source in active_rels and e.target in active_rels:
+                sg = e.source.split("/", 1)[0] if "/" in e.source else "(root)"
+                tg = e.target.split("/", 1)[0] if "/" in e.target else "(root)"
+                if sg != tg:
+                    bundle_counts[(sg, tg)] += 1
+        for (sg, tg), cnt in bundle_counts.items():
+            sx0, sy0, sx1, sy1 = c_boxes[sg]
+            tx0, ty0, tx1, ty1 = c_boxes[tg]
+            p1 = ((sx0 + sx1) // 2, (sy0 + sy1) // 2)
+            p2 = ((tx0 + tx1) // 2, (ty0 + ty1) // 2)
+            draw.line([p1, p2], fill=ARROW_IMPORT, width=min(5, 1 + cnt // 2))
+
+        for gname in grp_names:
+            x0, y0, x1, y1 = c_boxes[gname]
+            members = sorted(clusters[gname], key=lambda r: (-plans[r].score, r))
+            best_tier = max((plans[r].effective_tier for r in members), key=lambda t: {PriorityTier.VERBATIM: 3, PriorityTier.CRISP: 2, PriorityTier.GLANCE: 1, PriorityTier.DROP: 0}[t])
+            border = BORDER_VERBATIM if best_tier == PriorityTier.VERBATIM else (BORDER_CRISP if best_tier == PriorityTier.CRISP else BORDER_GLANCE)
+            total_tok = sum(graph.modules[r].text_tokens for r in members)
+            draw.rectangle([x0, y0, x1, y1], fill=CARD_BG_CRISP, outline=border, width=2)
+            draw.rectangle([x0, y0, x1, y0 + int(28 * scale)], fill="#071E59", outline=border, width=1)
+            draw.text((x0 + int(8 * scale), y0 + 6), _truncate(f"CLUSTER: {gname}/ ({len(members)} files, {total_tok}t)", 42), fill=TEXT_YELLOW if best_tier == PriorityTier.VERBATIM else TEXT_WHITE, font=f_card_hdr)
+            fy_m = y0 + int(34 * scale)
+            for mrel in members:
+                if fy_m + int(17 * scale) > y1 - 4:
+                    draw.text((x0 + int(8 * scale), fy_m), f"+ {len(members) - members.index(mrel)} more files (all in INDEX)", fill=TEXT_MUTED, font=f_small)
+                    break
+                fa = file_anchor_by_rel.get(mrel)
+                fid = fa.short_id if fa else "F?"
+                m_tier = plans[mrel].effective_tier
+                m_col = TEXT_YELLOW if m_tier == PriorityTier.VERBATIM else (TEXT_CYAN if m_tier == PriorityTier.CRISP else TEXT_MUTED)
+                draw.text((x0 + int(8 * scale), fy_m), _truncate(f"{fid} {Path(mrel).name} [{m_tier.value[0]}] {graph.modules[mrel].text_tokens}t", 44), fill=m_col, font=f_sym)
+                module_bboxes_out[mrel] = [x0, fy_m, x1 - x0, int(16 * scale)]
+                if fa:
+                    symbol_boxes[fid] = [x0 + int(6 * scale), fy_m, x1 - x0 - int(12 * scale), int(16 * scale)]
+                fy_m += int(17 * scale)
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(output_path, format="PNG", optimize=True)
+        return {
+            "path": str(output_path),
+            "width": width,
+            "height": height,
+            "mode": "clustered",
+            "cluster_count": len(grp_names),
+            "common_prefix": common_prefix,
+            "module_bboxes": module_bboxes_out,
+            "symbol_bboxes": symbol_boxes,
+        }
 
     layers = _topological_layers(active_rels, graph, plans) if active_rels else []
     num_cols = max(1, len(layers))

@@ -94,7 +94,7 @@ class GlanceSliceCompactor:
                 live_p = workspace_root / rel
                 if not live_p.exists():
                     continue
-                live_sha = sha256_text(live_p.read_text(encoding="utf-8", errors="replace"))
+                live_sha = sha256_text(redact_secrets(live_p.read_text(encoding="utf-8", errors="replace"), enabled=True).text)
                 if live_sha != prev_mod["file_sha256"]:
                     modified_since_parent.append(rel)
                     merged_directives.append(
@@ -151,6 +151,9 @@ class GlanceSliceCompactor:
         target_files: list[Path] = []
         seen_paths: set[Path] = set()
         blocked_sensitive_files: list[str] = []
+        if request.parent_snapshot_id:
+            _prev_sec = parent_manifest.get("control_plane", {}).get("security", {})
+            blocked_sensitive_files.extend(_prev_sec.get("blocked_sensitive_files", []))
 
         def _add_path(p_str: str | Path) -> None:
             rel_s, abs_p = safe_resolve_under_root(workspace_root, p_str, allow_outside=False)
@@ -175,16 +178,27 @@ class GlanceSliceCompactor:
                     target_files.append(p)
 
         graph: CodebaseGraph = analyze_files(workspace_root, target_files)
-        # Apply deterministic secret redaction BEFORE any Plane C blob storage or PNG rendering!
+        # Apply deterministic secret redaction BEFORE AST signatures & Plane C storage!
+        # Keep original disk SHA separately so live staleness detection stays accurate,
+        # while every stored blob, anchor digest, and symbol signature is 100% redacted!
         total_redactions = 0
         redaction_counts: dict[str, int] = {}
-        for mod in graph.modules.values():
+        for rel, mod in list(graph.modules.items()):
             rep = redact_secrets(mod.raw_text, enabled=True)
             if rep.total_redactions > 0:
-                mod.raw_text = rep.text
                 total_redactions += rep.total_redactions
                 for k, v in rep.counts_by_kind.items():
                     redaction_counts[k] = redaction_counts.get(k, 0) + v
+                # Redact every extracted symbol signature as well as raw_text & re-hash blob digest
+                mod.raw_text = rep.text
+                redacted_sha = sha256_text(rep.text)
+                mod.file_sha256 = redacted_sha
+                for sym in mod.symbols:
+                    sym.signature = redact_secrets(sym.signature, enabled=True).text
+                    sym.docstring = redact_secrets(sym.docstring, enabled=True).text
+                    sym.span_sha256 = sha256_text(
+                        slice_lines_with_bytes(rep.text, sym.line_start, sym.line_end)[0]
+                    )
 
         # Redact secrets inside history items too
         safe_history_items: list[HistoryItem] = []
@@ -457,7 +471,7 @@ class GlanceSliceCompactor:
             "security": {
                 "secrets_redacted": total_redactions,
                 "redaction_breakdown": redaction_counts,
-                "blocked_sensitive_files": blocked_sensitive_files,
+                "blocked_sensitive_files": _dedupe_preserve_order(blocked_sensitive_files),
             },
         }
 
@@ -536,7 +550,7 @@ class GlanceSliceCompactor:
         compression_ratio = round(raw_total_tokens / max(1, compacted_total_tokens), 2)
 
         manifest: dict[str, Any] = {
-            "version": "0.3.0",
+            "version": "0.4.0",
             "snapshot_id": snapshot_id,
             "generation": generation,
             "parent_snapshot_id": effective_req.parent_snapshot_id,
@@ -601,7 +615,7 @@ class GlanceSliceCompactor:
             if not p.exists():
                 missing.append(m["rel_path"])
                 continue
-            sha = sha256_text(p.read_text(encoding="utf-8", errors="replace"))
+            sha = sha256_text(redact_secrets(p.read_text(encoding="utf-8", errors="replace"), enabled=True).text)
             if sha != m["file_sha256"]:
                 changed.append(m["rel_path"])
             else:

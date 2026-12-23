@@ -17,6 +17,7 @@ from typing import Any
 
 from .analyzer import sha256_text, slice_lines_with_bytes
 from .schema import AnchorRecord, CitationSpec
+from .secret_guard import redact_secrets
 
 _INLINE_CITE_RE = re.compile(
     r"\[\[CITE:([^\[\]:]+):(\d+)-(\d+)(?:\|([^\[\]]*))?\]\]"
@@ -396,7 +397,7 @@ class AnchorStore:
             result["staleness_note"] = "File no longer exists on disk; returning immutable snapshot text."
             return result
 
-        live_raw = live_path.read_text(encoding="utf-8", errors="replace")
+        live_raw = redact_secrets(live_path.read_text(encoding="utf-8", errors="replace"), enabled=True).text
         live_sha = sha256_text(live_raw)
         if live_sha != anchor.file_sha256:
             result["stale"] = True
