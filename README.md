@@ -124,4 +124,4 @@ These are local token-accounting estimates on specific fixtures. Billed cost, mo
 | [V1](https://github.com/mashrikain/glanceslice/releases/tag/v0.1.0) | Mapped a workspace and expanded anchors into source |
 | [V2](https://github.com/mashrikain/glanceslice/releases/tag/v0.2.0) | Added searchable snapshots, Studio and parent-linked refreshes |
 | [V3](https://github.com/mashrikain/glanceslice/releases/tag/v0.3.0) | Built snapshots from transcripts and folded structured output |
-| V4 | Added clustered maps, static export and more consistent redacted snapshots |
+| [V4](https://github.com/mashrikain/glanceslice/releases/tag/v0.4.0) | Added clustered maps, static export and more consistent redacted snapshots |
